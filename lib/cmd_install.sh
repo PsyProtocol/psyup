@@ -329,6 +329,30 @@ cmd_install() {
     install_toolchain "$NODE_VERSION" "$COMPILER_VERSION"
 }
 
+check_update_version() {
+    local component=$1 current=$2 latest=$3
+    local stable_version='^(0|[1-9][0-9]*)[.](0|[1-9][0-9]*)[.](0|[1-9][0-9]*)$'
+    [[ "$latest" =~ $stable_version ]] ||
+        die "latest $component release '$latest' is not a stable X.Y.Z version; use psyup install <version> to select a release explicitly"
+    [ -n "$current" ] || return 0
+    [[ "$current" =~ $stable_version ]] ||
+        die "active $component version '$current' cannot be compared with '$latest'; use psyup install <version> to select a release explicitly"
+
+    # Compare whole components without floating-point conversion or overflow.
+    LC_ALL=C awk -v current="$current" -v latest="$latest" '
+        BEGIN {
+            split(current, installed, ".")
+            split(latest, offered, ".")
+            for (i = 1; i <= 3; i++) {
+                if (length(installed[i]) != length(offered[i]))
+                    exit (length(installed[i]) > length(offered[i]))
+                if ("v" installed[i] != "v" offered[i])
+                    exit ("v" installed[i] > "v" offered[i])
+            }
+        }
+    ' || die "latest $component release '$latest' is older than active '$current'; use psyup install <version> to select a release explicitly"
+}
+
 cmd_update() {
     resolve_versions
     local current_node current_compiler
@@ -336,6 +360,8 @@ cmd_update() {
     [ -n "$current_node" ] || current_node=$(settings_get active)
     current_compiler=$(settings_get active_compiler)
     [ -n "$current_compiler" ] || current_compiler="$current_node"
+    check_update_version node "$current_node" "$NODE_VERSION"
+    check_update_version compiler "$current_compiler" "$COMPILER_VERSION"
     if [ "$current_node" = "$NODE_VERSION" ] && [ "$current_compiler" = "$COMPILER_VERSION" ]; then
         say "already up to date (node $current_node, compiler $current_compiler)"
         return 0

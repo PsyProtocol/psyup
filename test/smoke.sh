@@ -506,7 +506,12 @@ for arg in "$@"; do
         }
         repo=${arg#https://github.com/}
         repo=${repo%/releases/latest}
-        printf 'https://github.com/%s/releases/tag/v0.1.0' "$repo"
+        case "$repo" in
+            PsyProtocol/psy-node) tag=${PSYUP_TEST_NODE_TAG:-v0.1.0} ;;
+            PsyProtocol/psy-compiler) tag=${PSYUP_TEST_COMPILER_TAG:-v0.1.0} ;;
+            *) exit 97 ;;
+        esac
+        printf 'https://github.com/%s/releases/tag/%s' "$repo" "$tag"
         exit 0
         ;;
     esac
@@ -579,6 +584,45 @@ for failed_repo in PsyProtocol/psy-node PsyProtocol/psy-compiler; do
             || { echo "FAIL: failed latest lookup attempted an asset download"; exit 1; }
     done
 done
+
+# A valid redirect can still name an older release. Update must preserve the
+# active pair for either component, while explicit install can select an older pair.
+cp "$fake_release/SHA256SUMS" "$work/update-checksums"
+for version in 0.1.2 0.1.10; do
+    PSYUP_FAKE_TOOLCHAIN_DIR="$fake_release" bash "$repo_root/packaging/make-fake-toolchain.sh" "$version" >/dev/null
+    cat "$fake_release/SHA256SUMS" >> "$work/update-checksums"
+done
+cp "$work/update-checksums" "$fake_release/SHA256SUMS"
+run_toolchain_command() {
+    PATH="$fake_path:/usr/bin:/bin" \
+    PSY_HOME="$fallback_home" \
+    PSYUP_RELEASE_URL_NODE="file://$fake_release" \
+    PSYUP_RELEASE_URL_COMPILER="file://$fake_release" \
+    PSYUP_RELEASE_URL_CONFIG="file://$fake_release/config.json" \
+        "$repo_root/psyup" "$@"
+}
+PSYUP_TEST_NODE_TAG=v0.1.2 PSYUP_TEST_COMPILER_TAG=v0.1.2 run_toolchain_command update >/dev/null
+PSYUP_TEST_NODE_TAG=v0.1.2 PSYUP_TEST_COMPILER_TAG=v0.1.2 run_toolchain_command update \
+    | grep -Fq 'already up to date (node 0.1.2, compiler 0.1.2)'
+cp "$fallback_home/settings.toml" "$work/settings-before-downgrade.toml"
+worker_before=$(readlink "$fallback_home/bin/psy_worker_cli")
+for update_pair in 'v0.1.0 v0.1.10' 'v0.1.10 v0.1.0' 'v0.1.2-rc.1 v0.1.2' 'vnext v0.1.2'; do
+    read -r node_tag compiler_tag <<< "$update_pair"
+    if update_out=$(PSYUP_TEST_NODE_TAG="$node_tag" PSYUP_TEST_COMPILER_TAG="$compiler_tag" \
+        run_toolchain_command update 2>&1); then
+        echo "FAIL: update accepted $node_tag / $compiler_tag"
+        echo "$update_out"
+        exit 1
+    fi
+    echo "$update_out" | grep -Fq 'psyup install <version>'
+    cmp -s "$work/settings-before-downgrade.toml" "$fallback_home/settings.toml"
+    [ "$(readlink "$fallback_home/bin/psy_worker_cli")" = "$worker_before" ]
+done
+PSYUP_TEST_NODE_TAG=v0.1.10 PSYUP_TEST_COMPILER_TAG=v0.1.2 run_toolchain_command update >/dev/null
+grep -Fxq 'active_node = "0.1.10"' "$fallback_home/settings.toml"
+grep -Fxq 'active_compiler = "0.1.2"' "$fallback_home/settings.toml"
+run_toolchain_command install 0.1.0 >/dev/null
+grep -Fxq 'active_node = "0.1.0"' "$fallback_home/settings.toml"
 
 # 10. init (offline, stubbed): create wallet → already-registered fast path,
 #     reading wallet / get-user-id results via --result-file (no log scraping).
