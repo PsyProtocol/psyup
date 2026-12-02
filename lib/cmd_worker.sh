@@ -45,6 +45,16 @@ PY
 }
 
 cmd_worker() {
+    command -v psy_worker_cli >/dev/null 2>&1 \
+        || die "psy_worker_cli not found in PATH (run 'psyup install' first)"
+    local arg
+    for arg in "$@"; do
+        case "$arg" in
+            --) break ;;
+            --help|-h) psy_worker_cli worker "$@"; return ;;
+        esac
+    done
+
     require_structured_results
 
     # --rpc-config / PSY_CONFIG_PATH (env passthrough)
@@ -56,7 +66,7 @@ cmd_worker() {
     local rpc_config="${PSY_CONFIG_PATH:-$PSY_HOME/config.json}"
 
     # Clap accepts a single Worker network flag, in either form.
-    local explicit_network="" network_value_pending=0 arg
+    local explicit_network="" network_value_pending=0
     for arg in "$@"; do
         if [ "$network_value_pending" -eq 1 ]; then
             [ -n "$arg" ] && [[ "$arg" != -* ]] || die "--network requires a value"

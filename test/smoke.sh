@@ -716,6 +716,17 @@ EOF
 chmod +x "$worker_home/toolchains/psy-0.0.0/bin/"*
 ln -sf "$worker_home/toolchains/psy-0.0.0/bin/psy_user_cli"   "$worker_home/bin/psy_user_cli"
 ln -sf "$worker_home/toolchains/psy-0.0.0/bin/psy_worker_cli" "$worker_home/bin/psy_worker_cli"
+for help_flag in --help -h; do
+    worker_out=$(PSY_HOME="$worker_home" PATH="$worker_home/bin:/usr/bin:/bin" \
+        PSY_CONFIG_PATH= KEYSTORE_PATH= PRIVATE_KEY= WALLET_PASSWORD= \
+        PSY_USER_CLI_NO_RESULT_FILE_HELP=1 "$repo_root/psyup" worker "$help_flag" 2>&1)
+    echo "$worker_out" | grep -Fq -- "psy_worker_cli invoked: worker $help_flag" \
+        || { echo "FAIL: worker help must run before config and identity lookup"; echo "$worker_out"; exit 1; }
+done
+worker_out=$(PSY_HOME="$worker_home" PATH="/usr/bin:/bin" "$repo_root/psyup" worker --help 2>&1) && {
+    echo "FAIL: worker help succeeded without an installed Worker"; exit 1;
+}
+echo "$worker_out" | grep -Fq "run 'psyup install' first"
 : > "$worker_home/keystore/default"
 printf '{"defaultNetwork":"testnet","networks":{"testnet":{"coordinator_configs":[{"rpc_url":["http://127.0.0.1:9110"]}],"realm_configs":[{"rpc_url":"http://127.0.0.1:9111"}]}}}\n' > "$worker_home/config.json"
 worker_out=$(KEYSTORE_PATH="$worker_home/keystore/default" PRIVATE_KEY=0xbeef WALLET_PASSWORD=pass \
