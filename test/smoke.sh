@@ -692,7 +692,7 @@ chmod +x "$worker_home/toolchains/psy-0.0.0/bin/"*
 ln -sf "$worker_home/toolchains/psy-0.0.0/bin/psy_user_cli"   "$worker_home/bin/psy_user_cli"
 ln -sf "$worker_home/toolchains/psy-0.0.0/bin/psy_worker_cli" "$worker_home/bin/psy_worker_cli"
 : > "$worker_home/keystore/default"
-printf '{"defaultNetwork":"test","networks":{"test":{}}}\n' > "$worker_home/config.json"
+printf '{"defaultNetwork":"testnet","networks":{"testnet":{"coordinator_configs":[{"rpc_url":["http://127.0.0.1:9110"]}],"realm_configs":[{"rpc_url":"http://127.0.0.1:9111"}]}}}\n' > "$worker_home/config.json"
 worker_out=$(KEYSTORE_PATH="$worker_home/keystore/default" PRIVATE_KEY=0xbeef WALLET_PASSWORD=pass \
     PSY_HOME="$worker_home" PATH="$worker_home/bin:/usr/bin:/bin" \
     "$repo_root/psyup" worker 2>&1) || true
@@ -700,6 +700,10 @@ echo "$worker_out" | grep -q -- "--keystore-path" \
     || { echo "FAIL: worker should forward --keystore-path"; echo "$worker_out"; exit 1; }
 echo "$worker_out" | grep -q -- "--user 42" \
     || { echo "FAIL: worker should pass --user 42"; echo "$worker_out"; exit 1; }
+echo "$worker_out" | grep -q -- '--network psy-public-testnet' \
+    || { echo "FAIL: testnet config must use the testnet Worker selector"; echo "$worker_out"; exit 1; }
+echo "$worker_out" | grep -q -- '--coordinator-api-url http://127.0.0.1:9110'
+echo "$worker_out" | grep -q -- '--realm-api-url http://127.0.0.1:9111'
 echo "$worker_out" | grep -q -- "--completed-jobs-log-file ./worker.backup" \
     || { echo "FAIL: worker should default completed jobs log to ./worker.backup"; echo "$worker_out"; exit 1; }
 if echo "$worker_out" | grep -q -- "--private-key"; then
@@ -717,5 +721,41 @@ echo "$worker_out" | grep -q -- "--completed-jobs-log-file custom.backup" \
 if echo "$worker_out" | grep -q -- "--completed-jobs-log-file ./worker.backup"; then
     echo "FAIL: worker should not add default completed jobs log when explicitly set"; echo "$worker_out"; exit 1
 fi
+
+run_worker_with_rpc_config() {
+    KEYSTORE_PATH="$worker_home/keystore/default" PRIVATE_KEY= WALLET_PASSWORD=pass \
+        PSY_HOME="$worker_home" PATH="$worker_home/bin:/usr/bin:/bin" \
+        PSY_CONFIG_PATH="$work/worker-rpc-config.json" "$repo_root/psyup" worker "$@"
+}
+# Respect the actual selected RPC config and preserve explicit Worker flags.
+for selection in 'localhost local-devnet' 'mainnet psy-mainnet'; do
+    read -r config_key worker_network <<< "$selection"
+    printf '{"defaultNetwork":"%s","networks":{"%s":{}}}\n' "$config_key" "$config_key" > "$work/worker-rpc-config.json"
+    worker_out=$(run_worker_with_rpc_config 2>&1)
+    echo "$worker_out" | grep -q -- "--network $worker_network"
+done
+for incompatible_config in '{"defaultNetwork":"sepolia","networks":{"sepolia":{}}}' '{"defaultNetwork":"testnet","networks":{}}'; do
+    printf '%s\n' "$incompatible_config" > "$work/worker-rpc-config.json"
+    if worker_out=$(run_worker_with_rpc_config 2>&1); then
+        echo "FAIL: worker started despite an unsupported defaultNetwork"
+        echo "$worker_out"
+        exit 1
+    fi
+    echo "$worker_out" | grep -Fq 'pass --network'
+    if echo "$worker_out" | grep -Fq 'resolving user_id'; then
+        echo "FAIL: unsupported network reached wallet identity lookup"
+        exit 1
+    fi
+done
+printf '{"defaultNetwork":"sepolia","networks":{"sepolia":{}}}\n' > "$work/worker-rpc-config.json"
+for explicit in '--network psy-public-testnet' '--network=psy-public-testnet'; do
+    read -ra worker_network_args <<< "$explicit"
+    worker_out=$(run_worker_with_rpc_config "${worker_network_args[@]}" 2>&1)
+    echo "$worker_out" | grep -Fq -- "$explicit"
+    if echo "$worker_out" | grep -Fq -- '--network local-devnet'; then
+        echo "FAIL: worker added an implicit selector to an explicit one"
+        exit 1
+    fi
+done
 
 echo "OK: all smoke checks passed"

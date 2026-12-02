@@ -10,7 +10,7 @@ has_flag() {
     return 1
 }
 
-get_worker_api_urls() {
+get_worker_config_flags() {
     local config_file=$1
     python3 - "$config_file" <<'PY'
 import json, sys
@@ -20,6 +20,13 @@ name = cfg.get("defaultNetwork")
 if not name or name not in networks:
     sys.exit(0)
 net = networks[name]
+worker_networks = {
+    "localhost": "local-devnet",
+    "testnet": "psy-public-testnet",
+    "mainnet": "psy-mainnet",
+}
+if name in worker_networks:
+    print(f"N\t{worker_networks[name]}")
 for entry in net.get("coordinator_configs", []):
     urls = entry.get("rpc_url") or []
     if isinstance(urls, str):
@@ -47,6 +54,39 @@ cmd_worker() {
 
     local keystore_file="${KEYSTORE_PATH:-}"
     local rpc_config="${PSY_CONFIG_PATH:-$PSY_HOME/config.json}"
+
+    # Use the selected RPC config for the implicit network and endpoint flags.
+    local config_flags="" kind="" url="" worker_network="" have_coord=0 have_realm=0
+    local worker_args=()
+    if ! has_flag --network "$@" || ! has_flag --coordinator-api-url "$@" || ! has_flag --realm-api-url "$@"; then
+        config_flags=$(get_worker_config_flags "$rpc_config" 2>/dev/null) || config_flags=""
+        while IFS=$'\t' read -r kind url; do
+            [ -n "$kind" ] || continue
+            case "$kind" in
+                N) worker_network=$url ;;
+                C)
+                    if ! has_flag --coordinator-api-url "$@"; then
+                        worker_args+=("--coordinator-api-url" "$url")
+                        have_coord=1
+                    fi
+                    ;;
+                R)
+                    if ! has_flag --realm-api-url "$@"; then
+                        worker_args+=("--realm-api-url" "$url")
+                        have_realm=1
+                    fi
+                    ;;
+            esac
+        done <<EOF
+$config_flags
+EOF
+    fi
+    if ! has_flag --network "$@"; then
+        [ -n "$worker_network" ] ||
+            die "set a configured localhost, testnet, or mainnet defaultNetwork in $rpc_config, or pass --network explicitly"
+        worker_args+=(--network "$worker_network")
+    fi
+
     local user_id=""
     local has_keystore=0
     local has_private_key=0
@@ -133,41 +173,8 @@ cmd_worker() {
     say "starting worker..."
     say ""
 
-    local worker_args=()
     worker_args+=("${credential_args[@]}")
     worker_args+=("--user" "$user_id")
-
-    # Worker network enum is fixed for this workflow and is independent of
-    # ~/.psy/config.json defaultNetwork, which selects coordinator/realm URLs.
-    if ! has_flag --network "$@"; then
-        worker_args+=("--network" "local-devnet")
-    fi
-
-    # Map shared ~/.psy/config.json network config into worker-specific API URL args
-    # unless the user already passed their own explicit worker API URLs.
-    local mapped_urls="" kind="" url="" have_coord=0 have_realm=0
-    if ! has_flag --coordinator-api-url "$@" || ! has_flag --realm-api-url "$@"; then
-        mapped_urls=$(get_worker_api_urls "$rpc_config" 2>/dev/null) || mapped_urls=""
-        while IFS=$'\t' read -r kind url; do
-            [ -n "$kind" ] || continue
-            case "$kind" in
-                C)
-                    if ! has_flag --coordinator-api-url "$@"; then
-                        worker_args+=("--coordinator-api-url" "$url")
-                        have_coord=1
-                    fi
-                    ;;
-                R)
-                    if ! has_flag --realm-api-url "$@"; then
-                        worker_args+=("--realm-api-url" "$url")
-                        have_realm=1
-                    fi
-                    ;;
-            esac
-        done <<EOF
-$mapped_urls
-EOF
-    fi
 
     if ! has_flag --coordinator-api-url "$@" && [ "$have_coord" -ne 1 ]; then
         warn "no coordinator API URLs found in $rpc_config for network $(get_current_network)"
