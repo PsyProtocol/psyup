@@ -343,6 +343,18 @@ echo "$out" | grep -q 'using PRIVATE_KEY for identity' \
     || { echo "FAIL: deploy should use PRIVATE_KEY when KEYSTORE_PATH is unset"; echo "$out"; exit 1; }
 rm -rf "$PSY_HOME/keystore"
 
+# Native claim help works before credentials or result-file compatibility.
+for help_flag in --help -h; do
+    out=$(PSY_CONFIG_PATH= KEYSTORE_PATH= PRIVATE_KEY= WALLET_PASSWORD= \
+        PSY_USER_CLI_NO_RESULT_FILE_HELP=1 "$repo_root/psyup" claim "$help_flag" 2>&1)
+    echo "$out" | grep -Fq -- "psy_user_cli invoked: claim-rewards $help_flag" \
+        || { echo "FAIL: claim help must run before wallet and result-file checks"; echo "$out"; exit 1; }
+done
+if out=$(KEYSTORE_PATH= PRIVATE_KEY= WALLET_PASSWORD= "$repo_root/psyup" claim -- --help 2>&1); then
+    echo "FAIL: claim accepted a positional --help as a help flag"; echo "$out"; exit 1
+fi
+echo "$out" | grep -Fq 'no wallet configured'
+
 # 7i. claim auto-fills --jobs-file from ./worker.backup and reads
 #     the L1 result from the result file.
 : > worker.backup

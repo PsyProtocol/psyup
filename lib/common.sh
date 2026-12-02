@@ -93,6 +93,17 @@ PY
     [ $? -eq 0 ] || die "invalid default network '$network' for $config_file"
 }
 
+has_native_help_flag() {
+    local arg
+    for arg in "$@"; do
+        case "$arg" in
+            --) break ;;
+            --help|-h) return 0 ;;
+        esac
+    done
+    return 1
+}
+
 # --- Structured psy_user_cli result protocol (--result-file) ---------------
 #
 # psy_user_cli accepts a global `--result-file <path>` and writes exactly one

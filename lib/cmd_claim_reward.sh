@@ -26,6 +26,11 @@ has_flag() {
 cmd_claim_reward() {
     command -v psy_user_cli >/dev/null 2>&1 \
         || die "psy_user_cli not found in PATH (run 'psyup install' first)"
+    if has_native_help_flag "$@"; then
+        psy_user_cli claim-rewards "$@"
+        return
+    fi
+
     require_structured_results
 
     # --rpc-config / PSY_CONFIG_PATH (env passthrough)
