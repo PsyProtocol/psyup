@@ -55,37 +55,66 @@ cmd_worker() {
     local keystore_file="${KEYSTORE_PATH:-}"
     local rpc_config="${PSY_CONFIG_PATH:-$PSY_HOME/config.json}"
 
-    # Use the selected RPC config for the implicit network and endpoint flags.
+    # Clap accepts a single Worker network flag, in either form.
+    local explicit_network="" network_value_pending=0 arg
+    for arg in "$@"; do
+        if [ "$network_value_pending" -eq 1 ]; then
+            [ -n "$arg" ] && [[ "$arg" != -* ]] || die "--network requires a value"
+            explicit_network=$arg
+            network_value_pending=0
+            continue
+        fi
+        case "$arg" in
+            --network)
+                [ -z "$explicit_network" ] || die "--network may only be supplied once"
+                network_value_pending=1
+                ;;
+            --network=*)
+                [ -z "$explicit_network" ] || die "--network may only be supplied once"
+                explicit_network=${arg#--network=}
+                [ -n "$explicit_network" ] || die "--network requires a value"
+                ;;
+        esac
+    done
+    [ "$network_value_pending" -eq 0 ] || die "--network requires a value"
+
+    # Identity lookup uses the RPC config even with explicit Worker API URLs.
     local config_flags="" kind="" url="" worker_network="" have_coord=0 have_realm=0
     local worker_args=()
-    if ! has_flag --network "$@" || ! has_flag --coordinator-api-url "$@" || ! has_flag --realm-api-url "$@"; then
-        config_flags=$(get_worker_config_flags "$rpc_config" 2>/dev/null) || config_flags=""
-        while IFS=$'\t' read -r kind url; do
-            [ -n "$kind" ] || continue
-            case "$kind" in
-                N) worker_network=$url ;;
-                C)
-                    if ! has_flag --coordinator-api-url "$@"; then
-                        worker_args+=("--coordinator-api-url" "$url")
-                        have_coord=1
-                    fi
-                    ;;
-                R)
-                    if ! has_flag --realm-api-url "$@"; then
-                        worker_args+=("--realm-api-url" "$url")
-                        have_realm=1
-                    fi
-                    ;;
-            esac
-        done <<EOF
+    config_flags=$(get_worker_config_flags "$rpc_config" 2>/dev/null) || config_flags=""
+    while IFS=$'\t' read -r kind url; do
+        [ -n "$kind" ] || continue
+        case "$kind" in
+            N) worker_network=$url ;;
+            C)
+                if ! has_flag --coordinator-api-url "$@"; then
+                    worker_args+=("--coordinator-api-url" "$url")
+                    have_coord=1
+                fi
+                ;;
+            R)
+                if ! has_flag --realm-api-url "$@"; then
+                    worker_args+=("--realm-api-url" "$url")
+                    have_realm=1
+                fi
+                ;;
+        esac
+    done <<EOF
 $config_flags
 EOF
-    fi
-    if ! has_flag --network "$@"; then
-        [ -n "$worker_network" ] ||
-            die "set a configured localhost, testnet, or mainnet defaultNetwork in $rpc_config, or pass --network explicitly"
-        worker_args+=(--network "$worker_network")
-    fi
+    case "$explicit_network" in
+        "")
+            [ -n "$worker_network" ] ||
+                die "set a configured localhost, testnet, or mainnet defaultNetwork in $rpc_config, or pass --network explicitly"
+            worker_args+=(--network "$worker_network")
+            ;;
+        local-devnet|psy-public-testnet|psy-mainnet)
+            [ -z "$worker_network" ] || [ "$explicit_network" = "$worker_network" ] ||
+                die "PSY_CONFIG_PATH selects $worker_network for wallet lookup; use a config that selects $explicit_network"
+            ;;
+    esac
+    local config_network
+    config_network=$(PSYUP_CONFIG="$rpc_config" get_current_network)
 
     local user_id=""
     local has_keystore=0
@@ -159,16 +188,16 @@ EOF
     line=$(query_user_id "$rpc_config" "$public_key_hash") || qrc=$?
     if [ "$qrc" -ne 0 ]; then
         unset WALLET_PASSWORD 2>/dev/null || true
-        die "get-user-id failed; is RPC reachable? (network: $(get_current_network))"
+        die "get-user-id failed; is RPC reachable? (network: $config_network)"
     fi
     status=${line%%$'\t'*}
     user_id=${line#*$'\t'}
     if [ "$status" != "registered" ] || [ -z "$user_id" ]; then
         unset WALLET_PASSWORD 2>/dev/null || true
-        die "no user_id found for this wallet on $(get_current_network); run 'psyup init' to register"
+        die "no user_id found for this wallet on $config_network; run 'psyup init' to register"
     fi
 
-    say "✅ user_id: $user_id (network: $(get_current_network))"
+    say "✅ user_id: $user_id (network: $config_network)"
     say ""
     say "starting worker..."
     say ""
@@ -177,10 +206,10 @@ EOF
     worker_args+=("--user" "$user_id")
 
     if ! has_flag --coordinator-api-url "$@" && [ "$have_coord" -ne 1 ]; then
-        warn "no coordinator API URLs found in $rpc_config for network $(get_current_network)"
+        warn "no coordinator API URLs found in $rpc_config for network $config_network"
     fi
     if ! has_flag --realm-api-url "$@" && [ "$have_realm" -ne 1 ]; then
-        warn "no realm API URLs found in $rpc_config for network $(get_current_network)"
+        warn "no realm API URLs found in $rpc_config for network $config_network"
     fi
 
     # Keep completed jobs in the directory where the worker was started unless

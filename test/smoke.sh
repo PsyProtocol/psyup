@@ -758,4 +758,42 @@ for explicit in '--network psy-public-testnet' '--network=psy-public-testnet'; d
     fi
 done
 
+# Explicit Worker flags must agree with the RPC config used for identity lookup.
+# PSY_CONFIG_PATH overrides worker_home/config.json, which selects testnet.
+printf '{"defaultNetwork":"localhost","networks":{"localhost":{"coordinator_configs":[{"rpc_url":"http://127.0.0.1:9220"}],"realm_configs":[{"rpc_url":"http://127.0.0.1:9221"}]},"testnet":{}}}\n' > "$work/worker-rpc-config.json"
+for explicit in '--network local-devnet' '--network=local-devnet'; do
+    read -ra worker_network_args <<< "$explicit"
+    worker_out=$(run_worker_with_rpc_config "${worker_network_args[@]}" 2>&1)
+    echo "$worker_out" | grep -Fq -- "$explicit"
+    echo "$worker_out" | grep -Fq -- '--coordinator-api-url http://127.0.0.1:9220'
+    echo "$worker_out" | grep -Fq '(network: localhost)'
+done
+for explicit in '--network psy-public-testnet' '--network=psy-public-testnet --coordinator-api-url http://127.0.0.1:9330 --realm-api-url http://127.0.0.1:9331'; do
+    read -ra worker_network_args <<< "$explicit"
+    if worker_out=$(run_worker_with_rpc_config "${worker_network_args[@]}" 2>&1); then
+        echo "FAIL: Worker accepted a selector that disagrees with PSY_CONFIG_PATH"
+        echo "$worker_out"
+        exit 1
+    fi
+    echo "$worker_out" | grep -Fq 'PSY_CONFIG_PATH selects local-devnet'
+    if echo "$worker_out" | grep -Eq 'resolving user_id|psy_worker_cli invoked'; then
+        echo "FAIL: conflicting Worker selector reached identity lookup or launch"
+        exit 1
+    fi
+done
+if worker_out=$(run_worker_with_rpc_config --network local-devnet --network=local-devnet 2>&1); then
+    echo "FAIL: Worker accepted a duplicate --network"
+    echo "$worker_out"
+    exit 1
+fi
+echo "$worker_out" | grep -Fq -- '--network may only be supplied once'
+for empty_network in --network --network=; do
+    if worker_out=$(run_worker_with_rpc_config "$empty_network" 2>&1); then
+        echo "FAIL: Worker accepted --network with no value"
+        echo "$worker_out"
+        exit 1
+    fi
+    echo "$worker_out" | grep -Fq -- '--network requires a value'
+done
+
 echo "OK: all smoke checks passed"
