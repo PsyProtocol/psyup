@@ -121,8 +121,13 @@ if [ -n "$result_file" ] && [ -z "${PSY_USER_CLI_NO_RESULT:-}" ]; then
             printf '{"public_key_hash":"0d47fda4480f045506b085ba6921fc86d8cc6feb1b533292db4b1a3af8f89eab","user_id":%s,"transaction_hash":"abc","status":"%s"}\n' \
                 "${PSY_USER_CLI_USER_ID:-42}" "${PSY_USER_CLI_REGISTER_STATUS:-${PSY_USER_CLI_REG_STATUS:-registered}}" > "$result_file" ;;
         claim-rewards)
-            printf '{"status":"%s","transaction_hash":%s,"chain_id":11155111}\n' \
-                "${PSY_CLAIM_STATUS:-confirmed}" "${PSY_CLAIM_HASH:-\"claimtx123\"}" > "$result_file" ;;
+            if [ -n "${PSY_CLAIM_RESULT:-}" ]; then
+                printf '%s\n' "$PSY_CLAIM_RESULT" > "$result_file"
+            else
+                printf '{"status":"%s","transaction_hash":%s,"chain_id":11155111}\n' \
+                    "${PSY_CLAIM_STATUS:-confirmed}" "${PSY_CLAIM_HASH:-\"0x0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\"}" > "$result_file"
+            fi
+            ;;
     esac
 fi
 exit 0
@@ -348,7 +353,7 @@ echo "$out" | grep -q -- "--jobs-file ./worker.backup" \
     || { echo "FAIL: claim didn't auto-fill --jobs-file"; echo "$out"; exit 1; }
 echo "$out" | grep -q '✓ status: confirmed' \
     || { echo "FAIL: claim status not extracted"; echo "$out"; exit 1; }
-echo "$out" | grep -q '✓ transaction_hash: claimtx123' \
+echo "$out" | grep -q '✓ transaction_hash: 0x0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef' \
     || { echo "FAIL: claim transaction_hash not extracted"; echo "$out"; exit 1; }
 echo "$out" | grep -q '✓ chain_id: 11155111' \
     || { echo "FAIL: claim chain_id not extracted"; echo "$out"; exit 1; }
@@ -358,6 +363,26 @@ echo "$out" | grep -q 'No L1 payout was confirmed' \
 if echo "$out" | grep -q 'transaction_hash:'; then
     echo "FAIL: null transaction hash displayed"; echo "$out"; exit 1
 fi
+for result in '{}' '{"status":"new_status"}' '{"status":"confirmed","transaction_hash":null}' \
+    '{"status":"confirmed","transaction_hash":"invalid"}' \
+    '{"status":"proof_only","transaction_hash":"0x0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"}' \
+    'not-json'; do
+    if out=$(PRIVATE_KEY=0xbeef PSY_CLAIM_RESULT="$result" "$repo_root/psyup" claim 2>&1); then
+        echo "FAIL: claim accepted incompatible L1 result: $result"; echo "$out"; exit 1
+    fi
+    echo "$out" | grep -q 'toolchain output protocol incompatible' \
+        || { echo "FAIL: missing actionable claim result diagnostic"; echo "$out"; exit 1; }
+    if echo "$out" | grep -q '✓ status:'; then
+        echo "FAIL: claim reported a valid status for an incompatible result"; echo "$out"; exit 1
+    fi
+done
+for status in already_claimed not_found; do
+    out=$(PRIVATE_KEY=0xbeef PSY_CLAIM_STATUS="$status" PSY_CLAIM_HASH=null "$repo_root/psyup" claim 2>&1)
+    echo "$out" | grep -q "✓ status: $status" \
+        || { echo "FAIL: claim didn't report $status"; echo "$out"; exit 1; }
+    echo "$out" | grep -q 'No L1 payout was confirmed' \
+        || { echo "FAIL: $status didn't explain payout result"; echo "$out"; exit 1; }
+done
 rm -f worker.backup
 
 # 7j. A missing default backup is not passed to claim-rewards.

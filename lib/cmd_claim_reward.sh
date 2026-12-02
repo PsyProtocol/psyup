@@ -98,22 +98,35 @@ cmd_claim_reward() {
             rm -f "$res"
             die "claim succeeded but psy_user_cli wrote no result file — toolchain output protocol incompatible"
         fi
+        # The CLI uses exit 0 for both confirmed claims and no-payout outcomes.
+        # Require a consistent L1 result before printing a successful status.
+        if ! jq -es '
+            length == 1 and (.[0] |
+                type == "object"
+                and (if .status == "confirmed" then
+                    .transaction_hash | type == "string" and test("^0x[0-9a-fA-F]{64}$")
+                elif .status == "proof_only" or .status == "already_claimed" or .status == "not_found" then
+                    .transaction_hash == null
+                else
+                    false
+                end))
+            ' "$res" >/dev/null 2>&1; then
+            rm -f "$res"
+            die "invalid L1 claim result — toolchain output protocol incompatible"
+        fi
         local status transaction_hash chain_id
         status=$(result_get "$res" status)
         transaction_hash=$(result_get "$res" transaction_hash)
         chain_id=$(result_get "$res" chain_id)
         rm -f "$res"
-        if [ -n "$status" ]; then
-            say "✓ status: $status"
-        fi
-        if [ -n "$transaction_hash" ]; then
+        say "✓ status: $status"
+        if [ "$status" = "confirmed" ]; then
             say "✓ transaction_hash: $transaction_hash"
+        else
+            say "No L1 payout was confirmed."
         fi
         if [ -n "$chain_id" ]; then
             say "✓ chain_id: $chain_id"
-        fi
-        if [ "$status" = "proof_only" ]; then
-            say "No L1 payout was confirmed."
         fi
     else
         rm -f "$res"
