@@ -90,14 +90,16 @@ fetch_local_tarball() {
     printf '%s\n' "$tmp/$tarball"
 }
 
-install_toolchain() {
+install_toolchain() (
     local node_version=$1 compiler_version=$2 triple default_network
     triple=$(detect_triple)
     default_network=${PSYUP_DEFAULT_NETWORK:-$(settings_get default_network)}
     [ -n "$default_network" ] || default_network=localhost
     local dest="$PSY_HOME/toolchains/psy-${node_version}"
+    mkdir -p "$PSY_HOME/toolchains"
     local tmp
-    tmp=$(mktemp -d)
+    tmp=$(mktemp -d "$PSY_HOME/toolchains/.install.XXXXXX")
+    trap 'rm -rf "$tmp"' EXIT
 
     # PSYUP_RELEASE_URL_* overrides point the downloads at any URL base curl
     # supports (https://, file://, ...). Useful for local dist/ testing.
@@ -118,22 +120,35 @@ install_toolchain() {
         compiler_tarball=$(fetch_verified_tarball "$PSY_COMPILER_REPO" psy-compiler "$compiler_version" "$triple" "$tmp")
     fi
 
-    rm -rf "$dest"
-    mkdir -p "$dest/bin" "$dest/lib"
+    # Validate a complete staging tree before replacing an existing version.
+    local staged="$tmp/toolchain" previous="$tmp/previous" b
+    mkdir -p "$staged/bin" "$staged/lib"
 
-    # Node tarball ships binaries flat at the archive root; the compiler
-    # tarball ships bin/ and lib/ at the archive root.
-    tar -xzf "$node_tarball" -C "$dest/bin" \
+    # Node tarball ships binaries flat; compiler ships bin/ and lib/.
+    tar -xzf "$node_tarball" -C "$staged/bin" \
         || die "failed to extract $(basename "$node_tarball")"
-    tar -xzf "$compiler_tarball" -C "$dest" \
+    for b in psy_user_cli psy_node_cli psy_worker_cli; do
+        [ -f "$staged/bin/$b" ] && [ -x "$staged/bin/$b" ] \
+            || die "$b missing from node tarball or not executable"
+    done
+    tar -xzf "$compiler_tarball" -C "$staged" \
         || die "failed to extract $(basename "$compiler_tarball")"
+    [ -x "$staged/bin/dargo" ] || die "dargo missing from compiler tarball"
+    [ -f "$staged/lib/psy-std/std.psy" ] || die "psy-std/std.psy missing from compiler tarball"
 
-    [ -x "$dest/bin/dargo" ] || die "dargo missing from compiler tarball"
-    [ -f "$dest/lib/psy-std/std.psy" ] || die "psy-std/std.psy missing from compiler tarball"
+    if [ -e "$dest" ] || [ -L "$dest" ]; then
+        mv "$dest" "$previous" || die "failed to retain the existing toolchain at $dest"
+    fi
+    if ! mv "$staged" "$dest"; then
+        if { [ -e "$previous" ] || [ -L "$previous" ]; } && ! mv "$previous" "$dest"; then
+            trap - EXIT
+            die "failed to replace $dest; previous toolchain retained at $previous"
+        fi
+        die "failed to install toolchain at $dest"
+    fi
 
     # Symlink executables into ~/.psy/bin (skip stray files like LICENSE)
     mkdir -p "$PSY_HOME/bin"
-    local b
     for b in "$dest"/bin/*; do
         [ -f "$b" ] && [ -x "$b" ] || continue
         ln -sf "$b" "$PSY_HOME/bin/$(basename "$b")"
@@ -141,12 +156,10 @@ install_toolchain() {
 
     update_settings "$node_version" "$compiler_version" "$default_network"
 
-    rm -rf "$tmp"
-
     write_env_paths "$dest" "$default_network" "$config_url"
 
     say "installed PSY toolchain (node $node_version, compiler $compiler_version)"
-}
+)
 
 # Rewrite managed lines in ~/.psy/env to point at files installed from the
 # active toolchain.

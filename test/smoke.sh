@@ -508,6 +508,50 @@ grep -q "DARGO_STD_PATH \"$install_home/toolchains/psy-0.9.9/lib/psy-std/std.psy
 grep -q "PSY_CONFIG_PATH \"$install_home/config.json\"" "$install_home/env.fish" \
     || { echo "FAIL: ~/.psy/env.fish PSY_CONFIG_PATH not rewritten"; cat "$install_home/env.fish"; exit 1; }
 
+# A checksum-valid, incomplete release must not replace the active version.
+triple=$(uname -m | sed 's/^arm64$/aarch64/')
+case "$(uname -s)" in
+    Darwin) triple="$triple-apple-darwin" ;;
+    Linux) triple="$triple-unknown-linux-gnu" ;;
+esac
+node_asset="psy-node-v0.9.9-$triple.tar.gz"
+compiler_asset="psy-compiler-v0.9.9-$triple.tar.gz"
+incomplete_release="$work/incomplete-release"
+payload="$work/incomplete-payload"
+mkdir -p "$incomplete_release" "$payload/node" "$payload/compiler"
+cp "$install_home/settings.toml" "$work/settings-before-incomplete.toml"
+cp "$install_home/bin/psy_worker_cli" "$work/worker-before-incomplete"
+cp "$install_home/bin/dargo" "$work/dargo-before-incomplete"
+tar -xzf "$fake_release/$node_asset" -C "$payload/node" psy_user_cli psy_node_cli
+tar -czf "$payload/$node_asset" -C "$payload/node" psy_user_cli psy_node_cli
+tar -xzf "$fake_release/$compiler_asset" -C "$payload/compiler" bin/dargo
+tar -czf "$payload/$compiler_asset" -C "$payload/compiler" bin/dargo
+for broken in "$node_asset" "$compiler_asset"; do
+    cp "$fake_release/$node_asset" "$fake_release/$compiler_asset" "$incomplete_release/"
+    cp "$payload/$broken" "$incomplete_release/$broken"
+    (
+        cd "$incomplete_release"
+        if command -v sha256sum >/dev/null 2>&1; then
+            sha256sum "$node_asset" "$compiler_asset"
+        else
+            shasum -a 256 "$node_asset" "$compiler_asset"
+        fi > SHA256SUMS
+    )
+    if out=$(PSY_HOME="$install_home" PSYUP_RELEASE_URL_NODE="file://$incomplete_release" \
+        PSYUP_RELEASE_URL_COMPILER="file://$incomplete_release" \
+        PSYUP_RELEASE_URL_CONFIG="file://$fake_release/config.json" "$repo_root/psyup" install 0.9.9 2>&1); then
+        echo "FAIL: installation accepted an incomplete $broken"; echo "$out"; exit 1
+    fi
+    case "$broken" in
+        "$node_asset") echo "$out" | grep -Fq 'psy_worker_cli missing from node tarball' ;;
+        "$compiler_asset") echo "$out" | grep -Fq 'psy-std/std.psy missing from compiler tarball' ;;
+    esac
+    cmp "$work/settings-before-incomplete.toml" "$install_home/settings.toml"
+    cmp "$work/worker-before-incomplete" "$install_home/bin/psy_worker_cli"
+    cmp "$work/dargo-before-incomplete" "$install_home/bin/dargo"
+    [ -f "$install_home/toolchains/psy-0.9.9/lib/psy-std/std.psy" ]
+done
+
 # 9b. Latest resolution follows the public GitHub redirect and does not touch the rate-limited API.
 PSYUP_FAKE_TOOLCHAIN_DIR="$fake_release" bash "$repo_root/packaging/make-fake-toolchain.sh" 0.1.0 >/dev/null
 fallback_home="$work/.psy-fallback"
