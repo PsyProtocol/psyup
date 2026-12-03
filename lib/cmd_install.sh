@@ -107,6 +107,13 @@ except BlockingIOError:
 '
 }
 
+compiler_reports_version() {
+    local binary=$1 version=$2 reported
+    [ -x "$binary" ] && [ -f "$binary" ] || return 1
+    reported=$("$binary" --version 2>/dev/null) || return 1
+    [ "$reported" = "dargo ${version#v}" ]
+}
+
 install_toolchain() (
     local node_version=$1 compiler_version=$2 triple default_network
     triple=$(detect_triple)
@@ -153,6 +160,8 @@ install_toolchain() (
     [ -f "$staged/bin/dargo" ] && [ -x "$staged/bin/dargo" ] \
         || die "dargo missing from compiler tarball or not executable"
     [ -f "$staged/lib/psy-std/std.psy" ] || die "psy-std/std.psy missing from compiler tarball"
+    compiler_reports_version "$staged/bin/dargo" "$compiler_version" \
+        || die "dargo version does not match compiler archive $compiler_version"
 
     if [ -e "$dest" ] || [ -L "$dest" ]; then
         mv "$dest" "$previous" || die "failed to retain the existing toolchain at $dest"
@@ -395,7 +404,8 @@ cmd_update() {
     [ -n "$current_compiler" ] || current_compiler="$current_node"
     check_update_version node "$current_node" "$NODE_VERSION"
     check_update_version compiler "$current_compiler" "$COMPILER_VERSION"
-    if [ "$current_node" = "$NODE_VERSION" ] && [ "$current_compiler" = "$COMPILER_VERSION" ]; then
+    if [ "$current_node" = "$NODE_VERSION" ] && [ "$current_compiler" = "$COMPILER_VERSION" ] &&
+        compiler_reports_version "$PSY_HOME/bin/dargo" "$COMPILER_VERSION"; then
         say "already up to date (node $current_node, compiler $current_compiler)"
         return 0
     fi
