@@ -90,6 +90,23 @@ fetch_local_tarball() {
     printf '%s\n' "$tmp/$tarball"
 }
 
+# The dispatcher runs a single toolchain command per process. Hold the lock on
+# its open directory descriptor until that process exits, including on signals.
+lock_toolchain_home() {
+    need python3
+    mkdir -p "$PSY_HOME"
+    exec 9<"$PSY_HOME"
+    python3 -c '
+import fcntl
+import sys
+
+try:
+    fcntl.flock(9, fcntl.LOCK_EX | fcntl.LOCK_NB)
+except BlockingIOError:
+    sys.exit("psyup: another PsyUp toolchain operation is running; retry when it finishes")
+'
+}
+
 install_toolchain() (
     local node_version=$1 compiler_version=$2 triple default_network
     triple=$(detect_triple)
@@ -133,7 +150,8 @@ install_toolchain() (
     done
     tar -xzf "$compiler_tarball" -C "$staged" \
         || die "failed to extract $(basename "$compiler_tarball")"
-    [ -x "$staged/bin/dargo" ] || die "dargo missing from compiler tarball"
+    [ -f "$staged/bin/dargo" ] && [ -x "$staged/bin/dargo" ] \
+        || die "dargo missing from compiler tarball or not executable"
     [ -f "$staged/lib/psy-std/std.psy" ] || die "psy-std/std.psy missing from compiler tarball"
 
     if [ -e "$dest" ] || [ -L "$dest" ]; then
@@ -331,6 +349,7 @@ resolve_versions() {
 }
 
 cmd_install() {
+    lock_toolchain_home
     local version=${1:-}
     if [ -z "$version" ] || [ "$version" = "latest" ]; then
         resolve_versions
@@ -367,6 +386,7 @@ check_update_version() {
 }
 
 cmd_update() {
+    lock_toolchain_home
     resolve_versions
     local current_node current_compiler
     current_node=$(settings_get active_node)
@@ -392,6 +412,7 @@ cmd_uninstall() {
         *) say "aborted"; return 0 ;;
     esac
 
+    lock_toolchain_home
     local preserved_keystore=0
     if [ -d "$PSY_HOME/keystore" ]; then
         preserved_keystore=1

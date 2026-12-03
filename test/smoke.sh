@@ -526,9 +526,13 @@ tar -xzf "$fake_release/$node_asset" -C "$payload/node" psy_user_cli psy_node_cl
 tar -czf "$payload/$node_asset" -C "$payload/node" psy_user_cli psy_node_cli
 tar -xzf "$fake_release/$compiler_asset" -C "$payload/compiler" bin/dargo
 tar -czf "$payload/$compiler_asset" -C "$payload/compiler" bin/dargo
-for broken in "$node_asset" "$compiler_asset"; do
+# A traversable directory passes the shell's executable check. dargo must be a file.
+mkdir -p "$payload/directory/bin/dargo"
+tar -xzf "$fake_release/$compiler_asset" -C "$payload/directory" lib
+tar -czf "$payload/directory/$compiler_asset" -C "$payload/directory" bin lib
+for broken in "$payload/$node_asset" "$payload/$compiler_asset" "$payload/directory/$compiler_asset"; do
     cp "$fake_release/$node_asset" "$fake_release/$compiler_asset" "$incomplete_release/"
-    cp "$payload/$broken" "$incomplete_release/$broken"
+    cp "$broken" "$incomplete_release/"
     (
         cd "$incomplete_release"
         if command -v sha256sum >/dev/null 2>&1; then
@@ -543,14 +547,37 @@ for broken in "$node_asset" "$compiler_asset"; do
         echo "FAIL: installation accepted an incomplete $broken"; echo "$out"; exit 1
     fi
     case "$broken" in
-        "$node_asset") echo "$out" | grep -Fq 'psy_worker_cli missing from node tarball' ;;
-        "$compiler_asset") echo "$out" | grep -Fq 'psy-std/std.psy missing from compiler tarball' ;;
+        "$payload/$node_asset") echo "$out" | grep -Fq 'psy_worker_cli missing from node tarball' ;;
+        "$payload/directory/$compiler_asset") echo "$out" | grep -Fq 'dargo missing from compiler tarball' ;;
+        "$payload/$compiler_asset") echo "$out" | grep -Fq 'psy-std/std.psy missing from compiler tarball' ;;
     esac
     cmp "$work/settings-before-incomplete.toml" "$install_home/settings.toml"
     cmp "$work/worker-before-incomplete" "$install_home/bin/psy_worker_cli"
     cmp "$work/dargo-before-incomplete" "$install_home/bin/dargo"
     [ -f "$install_home/toolchains/psy-0.9.9/lib/psy-std/std.psy" ]
 done
+
+# Start a second install while the first one is downloading its local archive.
+mkdir -p "$work/overlap-bin"
+cat > "$work/overlap-bin/curl" <<'SH'
+#!/usr/bin/env bash
+set -eu
+if [ ! -e "$PSYUP_TEST_OVERLAP_LOG" ]; then
+    : > "$PSYUP_TEST_OVERLAP_LOG"
+    if "$PSYUP_TEST_CLI" install 0.9.9 > "$PSYUP_TEST_OVERLAP_LOG" 2>&1; then
+        echo "FAIL: both toolchain installs entered the same PSY_HOME" >&2
+        exit 1
+    fi
+fi
+exec /usr/bin/curl "$@"
+SH
+chmod +x "$work/overlap-bin/curl"
+PATH="$work/overlap-bin:$PATH" PSY_HOME="$install_home" \
+PSYUP_TEST_CLI="$repo_root/psyup" PSYUP_TEST_OVERLAP_LOG="$work/overlap.log" \
+PSYUP_RELEASE_URL_NODE="file://$fake_release" PSYUP_RELEASE_URL_COMPILER="file://$fake_release" \
+PSYUP_RELEASE_URL_CONFIG="file://$fake_release/config.json" "$repo_root/psyup" install 0.9.9
+grep -Fq 'another PsyUp toolchain operation' "$work/overlap.log"
+"$install_home/bin/dargo" --version | grep -q '0.9.9'
 
 # 9b. Latest resolution follows the public GitHub redirect and does not touch the rate-limited API.
 PSYUP_FAKE_TOOLCHAIN_DIR="$fake_release" bash "$repo_root/packaging/make-fake-toolchain.sh" 0.1.0 >/dev/null
