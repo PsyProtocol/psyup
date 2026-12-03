@@ -125,16 +125,23 @@ awk -v n="$PSYUP_DEFAULT_NETWORK" '
     { print }
 ' "$PSY_HOME/config.json" > "$tmp_config" && mv "$tmp_config" "$PSY_HOME/config.json"
 
-cat > "$PSY_HOME/env" <<'EOF'
-# psyup shell integration for POSIX shells.
-# PATH is normally added via your shell rc during install.sh; this file is
-# mainly for manual use in bash/zsh/sh. fish users should not source it.
+# Quote the installation path for any POSIX shell, including a new Bash login.
+if [ "$PSY_HOME" = "$HOME/.psy" ]; then
+    POSIX_INSTALL_HOME='"$HOME/.psy"'
+else
+    POSIX_INSTALL_HOME=$(python3 -c 'import shlex, sys; print(shlex.quote(sys.argv[1]))' "$PSY_HOME")
+fi
+{
+    printf '%s\n' "_psyup_home=$POSIX_INSTALL_HOME"
+    cat <<'EOF'
 case ":${PATH}:" in
-    *:"$HOME/.psy/bin":*) ;;
-    *) export PATH="$HOME/.psy/bin:$PATH" ;;
+    *:"$_psyup_home/bin":*) ;;
+    *) export PATH="$_psyup_home/bin:$PATH" ;;
 esac
-export PSY_CONFIG_PATH="$HOME/.psy/config.json"
+export PSY_CONFIG_PATH="$_psyup_home/config.json"
+unset _psyup_home
 EOF
+} > "$PSY_HOME/env"
 
 cat > "$PSY_HOME/env.fish" <<'EOF'
 # psyup shell integration for fish.
@@ -166,7 +173,11 @@ fi
 # Detect shell and persist psyup env for future shell sessions.
 SHELL_BIN="${SHELL:-sh}"
 SHELL_BIN="${SHELL_BIN##*/}"
-POSIX_ENV_LINE='. "$HOME/.psy/env"'
+if [ "$PSY_HOME" = "$HOME/.psy" ]; then
+    POSIX_ENV_LINE='. "$HOME/.psy/env"'
+else
+    POSIX_ENV_LINE=". $(python3 -c 'import shlex, sys; print(shlex.quote(sys.argv[1]))' "$PSY_HOME/env")"
+fi
 FISH_ENV_LINE='source "$HOME/.psy/env.fish"'
 
 if [ "$SHELL_BIN" = "fish" ]; then
@@ -184,12 +195,18 @@ elif [ "$SHELL_BIN" = "zsh" ]; then
     fi
 elif [ "$SHELL_BIN" = "bash" ]; then
     BASH_RC="$HOME/.bashrc"
-    BASH_PROFILE="$HOME/.bash_profile"
+    # Login Bash sources the first readable file in this order.
+    BASH_PROFILE="$HOME/.profile"
+    if [ -r "$HOME/.bash_profile" ]; then
+        BASH_PROFILE="$HOME/.bash_profile"
+    elif [ -r "$HOME/.bash_login" ]; then
+        BASH_PROFILE="$HOME/.bash_login"
+    fi
     if ! grep -Fq "$POSIX_ENV_LINE" "$BASH_RC" 2>/dev/null; then
         printf '\n# added by psyup installer\n%s\n' "$POSIX_ENV_LINE" >> "$BASH_RC"
         say "added psyup to bash config: $BASH_RC"
     fi
-    if [ -f "$BASH_PROFILE" ] && ! grep -Fq "$POSIX_ENV_LINE" "$BASH_PROFILE" 2>/dev/null; then
+    if ! grep -Fq "$POSIX_ENV_LINE" "$BASH_PROFILE" 2>/dev/null; then
         printf '\n# added by psyup installer\n%s\n' "$POSIX_ENV_LINE" >> "$BASH_PROFILE"
         say "added psyup to bash config: $BASH_PROFILE"
     fi

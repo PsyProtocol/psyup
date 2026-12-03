@@ -6,7 +6,7 @@
 #   --template <url>        → fetch tarball directly, use top-level
 #   (no --template)         → $PSYUP_BOILERPLATE_REPO + $PSYUP_DEFAULT_TEMPLATE subdir
 
-cmd_new() {
+cmd_new() (
     need curl
     need tar
 
@@ -59,9 +59,16 @@ cmd_new() {
 
     local tmp
     tmp=$(mktemp -d)
+    trap 'rm -rf -- "$tmp"' EXIT
 
     say "fetching template from $url${subdir:+ (subdir: $subdir)}"
-    curl -fsSL "$url" -o "$tmp/template.tar.gz" \
+    local curl_flags=(-fL --connect-timeout 10 --max-time 120)
+    if [ -t 2 ]; then
+        curl_flags+=(--progress-bar)
+    else
+        curl_flags+=(-sS)
+    fi
+    curl "${curl_flags[@]}" "$url" -o "$tmp/template.tar.gz" \
         || die "failed to download template"
 
     mkdir -p "$tmp/extract"
@@ -105,15 +112,13 @@ cmd_new() {
         )
     fi
 
-    rm -rf "$tmp"
-
     say "created $name/"
     if [ -d "$name/contract" ]; then
         say "next: cd $name/contract && psyup build"
     else
         say "next: cd $name && psyup build"
     fi
-}
+)
 
 # Replace a top-level `name = "..."` line in a TOML file.
 rewrite_name_field() {
