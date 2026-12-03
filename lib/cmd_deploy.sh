@@ -154,13 +154,15 @@ cmd_deploy() {
 
         if [ -n "$cid" ]; then
             say "✓ contract_id:   $cid"
-            printf '{"contract_uuid":"%s","contract_id":%s}\n' "$uuid" "$cid" > .psy-deploy
-        else
-            # Lookup failed/timed out — put the GET URL into contract_id
-            # so the user can curl it manually later.
-            printf '{"contract_uuid":"%s","contract_id":"%s"}\n' \
-                "$uuid" "${lookup_url:-unknown}" > .psy-deploy
         fi
+        python3 - "$uuid" "$cid" "$lookup_url" > .psy-deploy <<'PYDEPLOY'
+import json, sys
+uuid, contract_id, lookup_url = sys.argv[1:]
+record = {"contract_uuid": uuid, "contract_id": int(contract_id) if contract_id else None}
+if not contract_id and lookup_url:
+    record["lookup_url"] = lookup_url
+print(json.dumps(record, separators=(",", ":")))
+PYDEPLOY
         say "  saved to .psy-deploy"
     else
         rm -f "$res"
@@ -236,7 +238,7 @@ PY
     # to record the GET URL in .psy-deploy. cid (if any) goes on line 2.
     printf '%s\n' "$url"
 
-    local attempts=30 cid="" resp i parse_err
+    local attempts=30 cid="" resp i
     printf 'psyup:   polling %s\n' "$url" >&2
     printf 'psyup:   (up to %d attempts, 1s apart) ' "$attempts" >&2
 
@@ -256,10 +258,11 @@ if not isinstance(data, dict):
     sys.exit(0)
 if data.get("status") != "included":
     sys.exit(0)
-result = data.get("result") or {}
-cid = result.get("contract_id")
-if cid is not None:
-    print(cid)
+result = data.get("result")
+if isinstance(result, dict):
+    cid = result.get("contract_id")
+    if type(cid) is int and 0 <= cid <= 2**64 - 1:
+        print(cid)
 ' 2>/dev/null)
         fi
         if [ -n "$cid" ]; then
