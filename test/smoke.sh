@@ -3,6 +3,7 @@
 # stubs and a local boilerplate tarball — no network, no real toolchain.
 set -eu
 
+original_path=$PATH
 repo_root=$(cd "$(dirname "$0")/.." && pwd)
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
@@ -915,4 +916,5 @@ for empty_network in --network --network=; do
     echo "$worker_out" | grep -Fq -- '--network requires a value'
 done
 
+PATH="$original_path" bash "$repo_root/test/custom-home.sh"
 echo "OK: all smoke checks passed"

@@ -222,25 +222,30 @@ write_env_paths() {
 
     local tmpf
     tmpf=$(mktemp)
-    awk -v std="$std_path" -v rpc="$rpc_config" -v have_rpc="$have_rpc_config" '
-        /^# DARGO_STD_PATH=__PSYUP_MANAGED__/ { seen_std=1; print "export DARGO_STD_PATH=\"" std "\""; next }
-        /^export DARGO_STD_PATH=/ { seen_std=1; print "export DARGO_STD_PATH=\"" std "\""; next }
+    local quoted_std quoted_rpc
+    quoted_std=$(shell_path_literal posix "$std_path")
+    quoted_rpc=$(shell_path_literal posix "$rpc_config")
+    # Passing literals via ENVIRON avoids awk interpreting backslashes a second time.
+    PSYUP_STD_LITERAL="$quoted_std" PSYUP_RPC_LITERAL="$quoted_rpc" awk -v have_rpc="$have_rpc_config" '
+        BEGIN { std = ENVIRON["PSYUP_STD_LITERAL"]; rpc = ENVIRON["PSYUP_RPC_LITERAL"] }
+        /^# DARGO_STD_PATH=__PSYUP_MANAGED__/ { seen_std=1; print "export DARGO_STD_PATH=" std; next }
+        /^export DARGO_STD_PATH=/ { seen_std=1; print "export DARGO_STD_PATH=" std; next }
         /^# PSY_CONFIG_PATH=__PSYUP_MANAGED__/ {
             seen_rpc=1
-            if (have_rpc == 1) print "export PSY_CONFIG_PATH=\"" rpc "\""
+            if (have_rpc == 1) print "export PSY_CONFIG_PATH=" rpc
             else print
             next
         }
         /^export PSY_CONFIG_PATH=/ {
             seen_rpc=1
-            if (have_rpc == 1) print "export PSY_CONFIG_PATH=\"" rpc "\""
+            if (have_rpc == 1) print "export PSY_CONFIG_PATH=" rpc
             else print
             next
         }
         { print }
         END {
-            if (seen_std != 1) print "export DARGO_STD_PATH=\"" std "\""
-            if (have_rpc == 1 && seen_rpc != 1) print "export PSY_CONFIG_PATH=\"" rpc "\""
+            if (seen_std != 1) print "export DARGO_STD_PATH=" std
+            if (have_rpc == 1 && seen_rpc != 1) print "export PSY_CONFIG_PATH=" rpc
         }
     ' "$env_file" > "$tmpf" && mv "$tmpf" "$env_file"
 
@@ -251,10 +256,11 @@ write_env_paths() {
 
     {
         printf '# psyup shell integration for fish.\n'
-        printf 'fish_add_path -a "%s/bin"\n' "$PSY_HOME"
-        printf 'set -gx DARGO_STD_PATH "%s"\n' "$std_path"
+        printf 'set -gx PSY_HOME %s\n' "$(shell_path_literal fish "$PSY_HOME")"
+        printf '%s\n' 'fish_add_path --path "$PSY_HOME/bin"'
+        printf 'set -gx DARGO_STD_PATH %s\n' "$(shell_path_literal fish "$std_path")"
         if [ "$have_rpc_config" -eq 1 ]; then
-            printf 'set -gx PSY_CONFIG_PATH "%s"\n' "$rpc_config"
+            printf 'set -gx PSY_CONFIG_PATH %s\n' "$(shell_path_literal fish "$rpc_config")"
         fi
     } > "$fish_env_file"
 }

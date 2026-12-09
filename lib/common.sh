@@ -14,6 +14,19 @@ die()  { printf 'psyup: error: %s\n' "$*" >&2; exit 1; }
 
 need() { command -v "$1" >/dev/null 2>&1 || die "missing required tool: $1"; }
 
+# Quote one absolute path as a literal in the indicated shell's startup file.
+# Keep ordinary paths readable; neither shell should expand a literal dollar.
+shell_path_literal() {
+    python3 - "$1" "$2" <<'PYQUOTE'
+import sys
+shell, value = sys.argv[1:]
+special = {'"', '$', chr(92)}
+if shell == 'posix':
+    special.add(chr(96))
+print('"' + ''.join((chr(92) if c in special else '') + c for c in value) + '"')
+PYQUOTE
+}
+
 detect_triple() {
     local os arch
     os=$(uname -s)

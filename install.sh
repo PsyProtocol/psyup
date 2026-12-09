@@ -125,29 +125,34 @@ awk -v n="$PSYUP_DEFAULT_NETWORK" '
     { print }
 ' "$PSY_HOME/config.json" > "$tmp_config" && mv "$tmp_config" "$PSY_HOME/config.json"
 
-# Quote the installation path for any POSIX shell, including a new Bash login.
+# The dispatcher and bootstrap generate startup commands using the same quoting.
+. "$PSY_HOME/lib/common.sh"
 if [ "$PSY_HOME" = "$HOME/.psy" ]; then
     POSIX_INSTALL_HOME='"$HOME/.psy"'
+    FISH_INSTALL_HOME='"$HOME/.psy"'
+    POSIX_ENV_LINE='. "$HOME/.psy/env"'
+    FISH_ENV_LINE='source "$HOME/.psy/env.fish"'
 else
-    POSIX_INSTALL_HOME=$(python3 -c 'import shlex, sys; print(shlex.quote(sys.argv[1]))' "$PSY_HOME")
+    POSIX_INSTALL_HOME=$(shell_path_literal posix "$PSY_HOME")
+    FISH_INSTALL_HOME=$(shell_path_literal fish "$PSY_HOME")
+    POSIX_ENV_LINE=". $(shell_path_literal posix "$PSY_HOME/env")"
+    FISH_ENV_LINE="source $(shell_path_literal fish "$PSY_HOME/env.fish")"
 fi
 {
-    printf '%s\n' "_psyup_home=$POSIX_INSTALL_HOME"
+    printf 'export PSY_HOME=%s\n' "$POSIX_INSTALL_HOME"
     cat <<'EOF'
 case ":${PATH}:" in
-    *:"$_psyup_home/bin":*) ;;
-    *) export PATH="$_psyup_home/bin:$PATH" ;;
+    *:"$PSY_HOME/bin":*) ;;
+    *) export PATH="$PSY_HOME/bin:$PATH" ;;
 esac
-export PSY_CONFIG_PATH="$_psyup_home/config.json"
-unset _psyup_home
+export PSY_CONFIG_PATH="$PSY_HOME/config.json"
 EOF
 } > "$PSY_HOME/env"
 
-cat > "$PSY_HOME/env.fish" <<'EOF'
-# psyup shell integration for fish.
-fish_add_path -a "$HOME/.psy/bin"
-set -gx PSY_CONFIG_PATH "$HOME/.psy/config.json"
-EOF
+{
+    printf 'set -gx PSY_HOME %s\n' "$FISH_INSTALL_HOME"
+    printf '%s\n' 'fish_add_path --path "$PSY_HOME/bin"' 'set -gx PSY_CONFIG_PATH "$PSY_HOME/config.json"'
+} > "$PSY_HOME/env.fish"
 
 if [ ! -f "$PSY_HOME/settings.toml" ]; then
     cat > "$PSY_HOME/settings.toml" <<EOF
@@ -173,13 +178,6 @@ fi
 # Detect shell and persist psyup env for future shell sessions.
 SHELL_BIN="${SHELL:-sh}"
 SHELL_BIN="${SHELL_BIN##*/}"
-if [ "$PSY_HOME" = "$HOME/.psy" ]; then
-    POSIX_ENV_LINE='. "$HOME/.psy/env"'
-else
-    POSIX_ENV_LINE=". $(python3 -c 'import shlex, sys; print(shlex.quote(sys.argv[1]))' "$PSY_HOME/env")"
-fi
-FISH_ENV_LINE='source "$HOME/.psy/env.fish"'
-
 if [ "$SHELL_BIN" = "fish" ]; then
     FISH_CONFIG="$HOME/.config/fish/config.fish"
     mkdir -p "$HOME/.config/fish"
@@ -227,8 +225,8 @@ say ""
 say "psyup installed to $PSY_HOME/bin/psyup"
 say ""
 say "Please restart your terminal or run:"
-say '    sh/bash/zsh: . "$HOME/.psy/env"'
-say '    fish:        source "$HOME/.psy/env.fish"'
+say "    sh/bash/zsh: $POSIX_ENV_LINE"
+say "    fish:        $FISH_ENV_LINE"
 say ""
 say "Next steps:"
 say "    1. Create a new project:       psyup new my-contract"
