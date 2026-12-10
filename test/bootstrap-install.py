@@ -193,7 +193,9 @@ def main():
         bins = work / "bin"
         bins.mkdir()
         fixtures = {
-            "curl": "#!" + sys.executable + "\n" + CURL,
+            # Keep the test double from writing Python caches into the tested
+            # HOME (e.g. Apple's framework Python). The installer uses real curl.
+            "curl": "#!" + sys.executable + " -B\n" + CURL,
             "uname": '#!/bin/bash\ncase "$1" in -s) echo Darwin ;; -m) echo arm64 ;; *) exit 1 ;; esac\n',
             "sleep": "#!/bin/bash\nexit 0\n",
         }
