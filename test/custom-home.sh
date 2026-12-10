@@ -16,7 +16,7 @@ while [ "$#" -gt 0 ]; do
     shift
 done
 case "$url" in
-    https://github.com/*/releases/latest) printf '%s' "${url%/latest}/tag/v0.9.9"; exit;;
+    https://github.com/*/releases/latest) printf '302 %s' "${url%/latest}/tag/v0.9.9"; exit;;
     https://github.com/*/releases/download/v0.9.9/*) file="$FIXTURE_RELEASE/${url##*/}";;
     https://raw.githubusercontent.com/PsyProtocol/psyup/mainnet-beta/*) file="$FIXTURE_REPO/${url#*/mainnet-beta/}";;
     https://raw.githubusercontent.com/PsyProtocol/psy-genesis/mainnet-beta/config.json) file="$FIXTURE_REPO/config.json";;

@@ -14,11 +14,22 @@ resolve_latest_version() {
     need curl
     local repo=$1
     local latest="https://github.com/${repo}/releases/latest"
-    local redirect_url tag
-    redirect_url=$(curl -fsS -o /dev/null -w '%{redirect_url}' "$latest" 2>/dev/null) \
-        || redirect_url=""
+    local response status redirect_url tag rc=0
+    response=$(curl -fsS --connect-timeout 10 --max-time 30 -o /dev/null \
+        -w '%{http_code} %{redirect_url}' "$latest" 2>/dev/null) || rc=$?
+    status=${response%% *}
+    redirect_url=${response#* }
+    if [ "$rc" -ne 0 ]; then
+        case "$status" in
+            404) warn "$latest returned HTTP 404: no latest release is visible without authentication. Ask the release maintainer to publish or restore the platform archive and SHA256SUMS." ;;
+            403|429) warn "$latest returned HTTP $status: access may be restricted or rate-limited. Retry later or ask the release maintainer to confirm public access." ;;
+            5??) warn "$latest returned HTTP $status: the release service is unavailable. Retry later." ;;
+            *) warn "could not reach $latest (curl exit $rc). Check your network, then retry." ;;
+        esac
+        return 1
+    fi
     case "$redirect_url" in
-        https://github.com/*/releases/tag/*)
+        https://github.com/"$repo"/releases/tag/*)
             tag=${redirect_url#*/releases/tag/}
             ;;
         *) tag="" ;;
@@ -27,6 +38,7 @@ resolve_latest_version() {
     # Release assets use simple version tags; reject encoded or special tags
     # instead of carrying them into filenames and checksum lookups.
     case "$tag" in *[!A-Za-z0-9._+-]*) return 1 ;; esac
+    [ -n "${tag#v}" ] || return 1
     # strip leading v
     printf '%s\n' "${tag#v}"
 }
@@ -44,59 +56,13 @@ download_file() {
     fi
 }
 
-# fetch <repo> <name-prefix> <version> <triple> <tmpdir>
-# Downloads <name-prefix>-v<version>-<triple>.tar.gz plus the repo's
-# SHA256SUMS, verifies the checksum, and echoes the tarball path.
-fetch_verified_tarball() {
-    local repo=$1 prefix=$2 version=$3 triple=$4 tmp=$5
-    local base="https://github.com/${repo}/releases/download/v${version}"
-    local tarball="${prefix}-v${version}-${triple}.tar.gz"
-    local sums="SHA256SUMS"
-
-    # stdout carries the tarball path (captured by the caller); log to stderr.
-    say "downloading $tarball from $repo" >&2
-    download_file "$base/$tarball" "$tmp/$tarball" \
-        || die "failed to download $base/$tarball"
-    curl -fsSL "$base/$sums" -o "$tmp/$sums" \
-        || die "failed to download $base/$sums"
-
-    local expected
-    expected=$(awk -v f="$tarball" '$2 == f || $2 == "*"f {print $1; exit}' "$tmp/$sums")
-    [ -n "$expected" ] || die "no checksum entry for $tarball in $repo $sums"
-    sha256_verify "$tmp/$tarball" "$expected"
-
-    printf '%s\n' "$tmp/$tarball"
-}
-
-# Like fetch_verified_tarball but for a local override base URL (file://,
-# https://, ...). SHA256SUMS is downloaded from the same base and verified,
-# exactly like the GitHub path.
-fetch_local_tarball() {
-    local base=$1 prefix=$2 version=$3 triple=$4 tmp=$5
-    local tarball="${prefix}-v${version}-${triple}.tar.gz"
-
-    # stdout carries the tarball path (captured by the caller); log to stderr.
-    say "downloading $tarball from $base" >&2
-    download_file "$base/$tarball" "$tmp/$tarball" \
-        || die "failed to download $base/$tarball"
-    download_file "$base/SHA256SUMS" "$tmp/SHA256SUMS" \
-        || die "failed to download $base/SHA256SUMS"
-
-    local expected
-    expected=$(awk -v f="$tarball" '$2 == f || $2 == "*"f {print $1; exit}' "$tmp/SHA256SUMS")
-    [ -n "$expected" ] || die "no checksum entry for $tarball in $base/SHA256SUMS"
-    sha256_verify "$tmp/$tarball" "$expected"
-
-    printf '%s\n' "$tmp/$tarball"
-}
-
-# The dispatcher runs a single toolchain command per process. Hold the lock on
+# The dispatcher and bootstrap hold the exclusive lock on
 # its open directory descriptor until that process exits, including on signals.
 lock_toolchain_home() {
     need python3
     mkdir -p "$PSY_HOME"
     exec 9<"$PSY_HOME"
-    python3 -c '
+    python3 -B -c '
 import fcntl
 import sys
 
@@ -114,41 +80,57 @@ compiler_reports_version() {
     [ "$reported" = "dargo ${version#v}" ]
 }
 
-install_toolchain() (
-    local node_version=$1 compiler_version=$2 triple default_network
+# Stage exactly one component. The manifest is fetched before the larger
+# archive, and kept separate from the other component's identically named file.
+fetch_component() {
+    local base=$1 prefix=$2 version=$3 triple=$4 tmp=$5
+    local tarball="${prefix}-v${version}-${triple}.tar.gz"
+    local manifest="$tmp/SHA256SUMS" expected
+    mkdir -p "$tmp" || return 1
+    curl -fsSL "$base/SHA256SUMS" -o "$manifest" \
+        || die "$prefix v$version ($triple): could not download $base/SHA256SUMS; ask the release maintainer to confirm the manifest is published"
+    expected=$(awk -v f="$tarball" '$2 == f || $2 == "*"f {print $1}' "$manifest")
+    case "$expected" in
+        '') die "$prefix v$version ($triple): no checksum entry for $tarball in $base/SHA256SUMS" ;;
+        *[!0-9a-fA-F]*) die "$prefix v$version ($triple): invalid or duplicate SHA256 entry for $tarball in $base/SHA256SUMS" ;;
+    esac
+    [ "${#expected}" -eq 64 ] \
+        || die "$prefix v$version ($triple): invalid SHA256 entry for $tarball in $base/SHA256SUMS"
+    expected=$(printf '%s' "$expected" | tr 'A-F' 'a-f')
+
+    # stdout is reserved for the verified tarball path.
+    say "downloading $tarball" >&2
+    download_file "$base/$tarball" "$tmp/$tarball" \
+        || die "$prefix v$version ($triple): could not download $base/$tarball; ask the release maintainer to confirm the archive is published"
+    sha256_verify "$tmp/$tarball" "$expected"
+
+    printf '%s\n' "$tmp/$tarball"
+}
+
+# No writes under PSY_HOME: callers supply a disposable, private scratch tree.
+stage_toolchain() {
+    local node_version=$1 compiler_version=$2 tmp=$3 triple
     triple=$(detect_triple)
-    default_network=${PSYUP_DEFAULT_NETWORK:-$(settings_get default_network)}
-    [ -n "$default_network" ] || default_network=localhost
-    local dest="$PSY_HOME/toolchains/psy-${node_version}"
-    mkdir -p "$PSY_HOME/toolchains"
-    local tmp
-    tmp=$(mktemp -d "$PSY_HOME/toolchains/.install.XXXXXX")
-    trap 'rm -rf "$tmp"' EXIT
+    local part_version
+    for part_version in "$node_version" "$compiler_version"; do
+        case "$part_version" in
+            ''|*[!A-Za-z0-9._+-]*) die "invalid release version: $part_version" ;;
+        esac
+    done
 
     # PSYUP_RELEASE_URL_* overrides point the downloads at any URL base curl
     # supports (https://, file://, ...). Useful for local dist/ testing.
     local node_base="${PSYUP_RELEASE_URL_NODE:-}"
     local compiler_base="${PSYUP_RELEASE_URL_COMPILER:-}"
-    local config_url="${PSYUP_RELEASE_URL_CONFIG:-}"
+    node_base=${node_base:-"https://github.com/$PSY_NODE_REPO/releases/download/v$node_version"}
+    compiler_base=${compiler_base:-"https://github.com/$PSY_COMPILER_REPO/releases/download/v$compiler_version"}
+    local node_tarball compiler_tarball staged="$tmp/toolchain" b
+    node_tarball=$(fetch_component "$node_base" psy-node "$node_version" "$triple" "$tmp/node") || return 1
+    compiler_tarball=$(fetch_component "$compiler_base" psy-compiler "$compiler_version" "$triple" "$tmp/compiler") || return 1
 
-    local node_tarball compiler_tarball
-    if [ -n "$node_base" ]; then
-        node_tarball=$(fetch_local_tarball "$node_base" psy-node "$node_version" "$triple" "$tmp")
-    else
-        node_tarball=$(fetch_verified_tarball "$PSY_NODE_REPO" psy-node "$node_version" "$triple" "$tmp")
-    fi
-
-    if [ -n "$compiler_base" ]; then
-        compiler_tarball=$(fetch_local_tarball "$compiler_base" psy-compiler "$compiler_version" "$triple" "$tmp")
-    else
-        compiler_tarball=$(fetch_verified_tarball "$PSY_COMPILER_REPO" psy-compiler "$compiler_version" "$triple" "$tmp")
-    fi
-
-    # Validate a complete staging tree before replacing an existing version.
-    local staged="$tmp/toolchain" previous="$tmp/previous" b
-    mkdir -p "$staged/bin" "$staged/lib"
-
-    # Node tarball ships binaries flat; compiler ships bin/ and lib/.
+    mkdir -p "$staged/bin" "$staged/lib" || return 1
+    # Node tarball ships binaries flat at the archive root; the compiler
+    # tarball ships bin/ and lib/ at the archive root.
     tar -xzf "$node_tarball" -C "$staged/bin" \
         || die "failed to extract $(basename "$node_tarball")"
     for b in psy_user_cli psy_node_cli psy_worker_cli; do
@@ -157,25 +139,42 @@ install_toolchain() (
     done
     tar -xzf "$compiler_tarball" -C "$staged" \
         || die "failed to extract $(basename "$compiler_tarball")"
+
     [ -f "$staged/bin/dargo" ] && [ -x "$staged/bin/dargo" ] \
         || die "dargo missing from compiler tarball or not executable"
     [ -f "$staged/lib/psy-std/std.psy" ] || die "psy-std/std.psy missing from compiler tarball"
     compiler_reports_version "$staged/bin/dargo" "$compiler_version" \
         || die "dargo version does not match compiler archive $compiler_version"
+}
 
+activate_toolchain() (
+    local node_version=$1 compiler_version=$2 staged=$3 default_network
+    default_network=${PSYUP_DEFAULT_NETWORK:-$(settings_get default_network)}
+    [ -n "$default_network" ] || default_network=localhost
+    local dest="$PSY_HOME/toolchains/psy-${node_version}"
+    local incoming
+    mkdir -p "$PSY_HOME/toolchains"
+    incoming=$(mktemp -d "$PSY_HOME/toolchains/.install.XXXXXX")
+    trap 'rm -rf "$incoming"' EXIT
+    # Put the staged tree on the target filesystem before moving any previous
+    # installation. A failed move restores the previous same-version tree.
+    mv "$staged" "$incoming/toolchain"
     if [ -e "$dest" ] || [ -L "$dest" ]; then
-        mv "$dest" "$previous" || die "failed to retain the existing toolchain at $dest"
+        mv "$dest" "$incoming/previous"
     fi
-    if ! mv "$staged" "$dest"; then
-        if { [ -e "$previous" ] || [ -L "$previous" ]; } && ! mv "$previous" "$dest"; then
-            trap - EXIT
-            die "failed to replace $dest; previous toolchain retained at $previous"
+    if ! mv "$incoming/toolchain" "$dest"; then
+        if [ -e "$incoming/previous" ] || [ -L "$incoming/previous" ]; then
+            if ! mv "$incoming/previous" "$dest"; then
+                trap - EXIT
+                die "failed to activate $dest; previous toolchain retained at $incoming/previous"
+            fi
         fi
-        die "failed to install toolchain at $dest"
+        die "failed to activate $dest"
     fi
 
     # Symlink executables into ~/.psy/bin (skip stray files like LICENSE)
     mkdir -p "$PSY_HOME/bin"
+    local b
     for b in "$dest"/bin/*; do
         [ -f "$b" ] && [ -x "$b" ] || continue
         ln -sf "$b" "$PSY_HOME/bin/$(basename "$b")"
@@ -183,9 +182,17 @@ install_toolchain() (
 
     update_settings "$node_version" "$compiler_version" "$default_network"
 
-    write_env_paths "$dest" "$default_network" "$config_url"
+    write_env_paths "$dest" "$default_network" "${PSYUP_RELEASE_URL_CONFIG:-}"
 
     say "installed PSY toolchain (node $node_version, compiler $compiler_version)"
+)
+
+install_toolchain() (
+    local node_version=$1 compiler_version=$2 tmp
+    tmp=$(mktemp -d "${TMPDIR:-/tmp}/psyup-toolchain.XXXXXXXX")
+    trap 'rm -rf "$tmp"' EXIT
+    stage_toolchain "$node_version" "$compiler_version" "$tmp"
+    activate_toolchain "$node_version" "$compiler_version" "$tmp/toolchain"
 )
 
 # Rewrite managed lines in ~/.psy/env to point at files installed from the
@@ -358,9 +365,9 @@ resolve_versions() {
     # Resolve each component independently. A lookup failure is not evidence
     # that an old release or the other component's version is compatible.
     NODE_VERSION=$(resolve_latest_version "$PSY_NODE_REPO") ||
-        die "failed to resolve latest $PSY_NODE_REPO release; retry when GitHub is reachable or run psyup install <version> with a known compatible release"
+        die "failed to resolve latest $PSY_NODE_REPO release; no toolchain was installed or replaced. Use psyup install <version> only if both official component archives and their checksums exist for that version and platform"
     COMPILER_VERSION=$(resolve_latest_version "$PSY_COMPILER_REPO") ||
-        die "failed to resolve latest $PSY_COMPILER_REPO release; retry when GitHub is reachable or run psyup install <version> with a known compatible release"
+        die "failed to resolve latest $PSY_COMPILER_REPO release; no toolchain was installed or replaced. Use psyup install <version> only if both official component archives and their checksums exist for that version and platform"
 }
 
 cmd_install() {

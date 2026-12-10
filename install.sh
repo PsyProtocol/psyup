@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # psyup installer — bootstraps ~/.psy and drops the psyup script.
-# Usage: curl -fsSL https://raw.githubusercontent.com/PsyProtocol/psyup/main/install.sh | bash
+# Usage: curl -fsSL https://raw.githubusercontent.com/PsyProtocol/psyup/mainnet-beta/install.sh | bash
 #
 # Remote-only bootstrap: always fetches psyup + lib/ from PSYUP_REPO@PSYUP_BRANCH,
 # even when run from a local checkout. To test uncommitted changes, run the
@@ -45,88 +45,78 @@ detect_triple() {
 TRIPLE=$(detect_triple)
 say "detected platform: $TRIPLE"
 
+# All release and configuration checks run before touching PSY_HOME or shell
+# startup. The bootstrap and the CLI share the same archive checks.
+bootstrap_tmp=$(mktemp -d "${TMPDIR:-/tmp}/psyup-bootstrap.XXXXXXXX")
+preflight_complete=0
+cleanup_bootstrap() {
+    local status=$?
+    rm -rf "$bootstrap_tmp"
+    if [ "$status" -ne 0 ] && [ "$preflight_complete" -eq 0 ]; then
+        printf 'psyup: bootstrap stopped before changing the install directory or shell startup.\n' >&2
+    fi
+}
+trap cleanup_bootstrap EXIT
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+fetch() {
+    local url="$RAW_BASE/$1"
+    say "fetching $1"
+    curl -fsSL "$url" -o "$bootstrap_tmp/$1" || die "failed to download $url"
+}
+
+modules="common.sh cmd_install.sh cmd_new.sh cmd_build.sh cmd_deploy.sh cmd_claim_reward.sh cmd_init.sh cmd_worker.sh"
+mkdir -p "$bootstrap_tmp/lib"
+fetch psyup
+for f in $modules; do
+    fetch "lib/$f"
+done
+
+. "$bootstrap_tmp/lib/common.sh"
+. "$bootstrap_tmp/lib/cmd_install.sh"
+say "checking the PSY toolchain for $TRIPLE..."
+resolve_versions
+stage_toolchain "$NODE_VERSION" "$COMPILER_VERSION" "$bootstrap_tmp/releases"
+
+using_local_config=0
+say "fetching config.json from $PSY_GENESIS_REPO ($PSY_GENESIS_BRANCH)"
+if ! curl -fsSL "$CONFIG_URL" -o "$bootstrap_tmp/config.json"; then
+    [ -f "$PSY_HOME/config.json" ] || die "failed to download $CONFIG_URL"
+    say "using existing $PSY_HOME/config.json"
+    cp "$PSY_HOME/config.json" "$bootstrap_tmp/config.json"
+    using_local_config=1
+fi
+PYTHONDONTWRITEBYTECODE=1 validate_network_in_config "$bootstrap_tmp/config.json" "$PSYUP_DEFAULT_NETWORK"
+
 if [ -d "$PSY_HOME" ] && [ -f "$PSY_HOME/bin/psyup" ]; then
     say "psyup is already installed at $PSY_HOME"
-    if [ -d "$PSY_HOME/keystore" ]; then
-        say "found existing keystore at $PSY_HOME/keystore (will be preserved)"
-        say "overwriting non-keystore files in 5 seconds (Ctrl+C to abort)"
-    else
-        say "overwriting in 5 seconds (Ctrl+C to abort)"
-    fi
+    say "updating in 5 seconds (Ctrl+C to abort); any existing keystore will be preserved"
     sleep 5
 fi
 
-mkdir -p "$PSY_HOME/bin" "$PSY_HOME/toolchains" "$PSY_HOME/templates" "$PSY_HOME/lib"
+# Preserve the existing serialization with install/update/uninstall. Keep
+# this descriptor open through activation and shell startup persistence.
+lock_toolchain_home
+if [ "$using_local_config" -eq 1 ]; then
+    # An existing installation could have edited its config during preflight.
+    # Re-read under the same lock before persisting anything.
+    cp "$PSY_HOME/config.json" "$bootstrap_tmp/config.json"
+    PYTHONDONTWRITEBYTECODE=1 validate_network_in_config "$bootstrap_tmp/config.json" "$PSYUP_DEFAULT_NETWORK"
+fi
+preflight_complete=1
 
-fetch() {
-    # fetch <remote-path> <local-path>
-    local url="$RAW_BASE/$1"
-    say "fetching $1"
-    local tmp_file
-    tmp_file=$(mktemp)
-    if curl -fsSL "$url" -o "$tmp_file"; then
-        # only overwrite if content changed
-        if [ -f "$2" ] && cmp -s "$tmp_file" "$2"; then
-            rm -f "$tmp_file"
-            return 0
-        fi
-        mv "$tmp_file" "$2"
-    else
-        rm -f "$tmp_file"
-        die "failed to download $url"
-    fi
-}
-
-fetch psyup           "$PSY_HOME/bin/psyup"
-chmod +x "$PSY_HOME/bin/psyup"
-
-for f in common.sh cmd_install.sh cmd_new.sh cmd_build.sh cmd_deploy.sh cmd_claim_reward.sh cmd_init.sh cmd_worker.sh; do
-    fetch "lib/$f" "$PSY_HOME/lib/$f"
+# Transfer only managed files, never the release scratch directories or any
+# data outside this list. Set shell PATH only after activation succeeds.
+mkdir -p "$PSY_HOME/bin" "$PSY_HOME/templates" "$PSY_HOME/lib"
+chmod +x "$bootstrap_tmp/psyup"
+for f in $modules; do
+    mv "$bootstrap_tmp/lib/$f" "$PSY_HOME/lib/$f"
 done
-fetch_config() {
-    local tmp_file
-    tmp_file=$(mktemp)
-    say "fetching config.json from $PSY_GENESIS_REPO ($PSY_GENESIS_BRANCH)"
-    if curl -fsSL "$CONFIG_URL" -o "$tmp_file"; then
-        if [ -f "$PSY_HOME/config.json" ] && cmp -s "$tmp_file" "$PSY_HOME/config.json"; then
-            rm -f "$tmp_file"
-        else
-            mv "$tmp_file" "$PSY_HOME/config.json"
-        fi
-    else
-        rm -f "$tmp_file"
-        if [ -f "$PSY_HOME/config.json" ]; then
-            say "keeping existing $PSY_HOME/config.json"
-        else
-            die "failed to download $CONFIG_URL"
-        fi
-    fi
-}
-fetch_config
-python3 - "$PSY_HOME/config.json" "$PSYUP_DEFAULT_NETWORK" <<'PY' >/dev/null || die "invalid default network '$PSYUP_DEFAULT_NETWORK' for $PSY_HOME/config.json"
-import json, sys
-cfg = json.load(open(sys.argv[1]))
-network = sys.argv[2]
-nets = cfg.get("networks", {})
-if network not in nets:
-    available = ", ".join(sorted(nets.keys())) if isinstance(nets, dict) and nets else "<none>"
-    print(f"invalid network '{network}' (available: {available})", file=sys.stderr)
-    sys.exit(1)
-PY
-tmp_config=$(mktemp)
-awk -v n="$PSYUP_DEFAULT_NETWORK" '
-    /^[[:space:]]*"defaultNetwork"[[:space:]]*:/ {
-        comma = ($0 ~ /,[[:space:]]*$/) ? "," : ""
-        indent = $0
-        sub(/"defaultNetwork".*$/, "", indent)
-        print indent "\"defaultNetwork\": \"" n "\"" comma
-        next
-    }
-    { print }
-' "$PSY_HOME/config.json" > "$tmp_config" && mv "$tmp_config" "$PSY_HOME/config.json"
+mv "$bootstrap_tmp/psyup" "$PSY_HOME/bin/psyup"
+mv "$bootstrap_tmp/config.json" "$PSY_HOME/config.json"
 
-# The dispatcher and bootstrap generate startup commands using the same quoting.
-. "$PSY_HOME/lib/common.sh"
 if [ "$PSY_HOME" = "$HOME/.psy" ]; then
     POSIX_INSTALL_HOME='"$HOME/.psy"'
     FISH_INSTALL_HOME='"$HOME/.psy"'
@@ -154,26 +144,8 @@ EOF
     printf '%s\n' 'fish_add_path --path "$PSY_HOME/bin"' 'set -gx PSY_CONFIG_PATH "$PSY_HOME/config.json"'
 } > "$PSY_HOME/env.fish"
 
-if [ ! -f "$PSY_HOME/settings.toml" ]; then
-    cat > "$PSY_HOME/settings.toml" <<EOF
-# psyup user settings
-active = ""
-default_network = "$PSYUP_DEFAULT_NETWORK"
-EOF
-else
-    tmp_settings=$(mktemp)
-    awk -v n="$PSYUP_DEFAULT_NETWORK" '
-        /^default_network[[:space:]]*=/ {
-            print "default_network = \"" n "\""
-            seen_network=1
-            next
-        }
-        { print }
-        END {
-            if (seen_network != 1) print "default_network = \"" n "\""
-        }
-    ' "$PSY_HOME/settings.toml" > "$tmp_settings" && mv "$tmp_settings" "$PSY_HOME/settings.toml"
-fi
+say "installing PSY toolchain..."
+activate_toolchain "$NODE_VERSION" "$COMPILER_VERSION" "$bootstrap_tmp/releases/toolchain"
 
 # Detect shell and persist psyup env for future shell sessions.
 SHELL_BIN="${SHELL:-sh}"
@@ -216,12 +188,6 @@ else
     fi
 fi
 
-# install toolchain
-say "installing PSY toolchain..."
-PSY_HOME="$PSY_HOME" "$PSY_HOME/bin/psyup" install
-say ""
-
-say ""
 say "psyup installed to $PSY_HOME/bin/psyup"
 say ""
 say "Please restart your terminal or run:"

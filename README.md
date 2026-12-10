@@ -6,30 +6,27 @@ Inspired by `rustup` / `foundryup`.
 ## End-to-end quickstart
 
 ```sh
-# 1. Install psyup itself (pins the Psy network to testnet).
+# 1. Install PsyUp and the checksum-verified toolchain for your platform.
 curl -fsSL https://raw.githubusercontent.com/PsyProtocol/psyup/mainnet-beta/install.sh \
   | PSYUP_DEFAULT_NETWORK=testnet bash
-# Load PATH into this terminal; install.sh also configures future terminals.
+# Only after install.sh succeeds, load PATH in this terminal.
 . "$HOME/.psy/env"
 
-# 2. Pull the PSY toolchain (dargo + psy_user_cli + ...) for your platform.
-psyup install
-
-# 3. Scaffold a new project from the dapp template.
+# 2. Scaffold a new project from the dapp template.
 psyup new token-app
 
-# 4. Compile the contract.
+# 3. Compile the contract.
 cd token-app/contract && psyup build
 # Check the generated compilation artifact and ABI.
 ls -lh target/token_app.json target/token_app.abi.json
 
-# 5. Deploy.
+# 4. Deploy.
 export PRIVATE_KEY=<your-hex-key>
 psyup deploy
 # → ✓ contract_uuid: …  ✓ contract_id: 7
 # (written to ./.psy-deploy)
 
-# 6. Launch the dApp frontend.
+# 5. Launch the dApp frontend.
 cd ../                                  # back to token-app/
 pnpm install                            # or npm install
 echo "VITE_PSY_CONTRACT_ID=$(jq -r .contract_id contract/.psy-deploy)" > .env.local
@@ -39,6 +36,23 @@ pnpm dev                                # http://localhost:5173
 Open the page, [psy-wallet](https://app-stg.psy-protocol.xyz/wallet) (browser extension),
 connect, then mint / transfer / claim. No manual cloning, no source builds,
 no chasing dependencies.
+
+### If the installer reports an unavailable release
+
+The bootstrap URL alone is not a complete installation. PsyUp needs a
+publicly reachable node release and compiler release, a platform archive for
+each, and a matching entry in each release's `SHA256SUMS`. The installer prints
+the component, release and platform it could not verify and does not fall
+back to an older or unrelated package. If the official node release or an
+asset returns 404 without authentication, ask the release maintainer to
+restore public access to the intended release, archive and checksum manifest;
+a compiler-only or MCP-only download does not replace it.
+
+The bootstrap checks and stages those files before changing the installation
+directory or shell startup. Do not run the next quickstart steps unless the
+installation succeeds. If the bootstrap script is piped into Bash, enable
+`pipefail` in the calling shell or download the script first to detect
+bootstrap download failures as well.
 
 ## Commands
 
@@ -114,8 +128,8 @@ checksum-verified by `psyup install`:
 | node binaries | `PsyProtocol/psy-node` | `psy_user_cli`, `psy_worker_cli`, `psy_node_cli`, `psy_dev_cli`, `psy_relayer_cli`, `psy-mcp-server` |
 | compiler | `PsyProtocol/psy-compiler` | `bin/dargo`, `lib/psy-std/` stdlib |
 
-Each repo tags `vX.Y.Z` and ships four per-platform tarballs plus a checksum
-file:
+For a supported tag `vX.Y.Z`, its publisher must provide the platform
+archive and the matching checksum file:
 
 ```
 psy-node-vX.Y.Z-<triple>.tar.gz      # binaries flat at the archive root
@@ -220,6 +234,8 @@ After extraction, `psyup new` rewrites the project name in (where present):
 # end-to-end smoke test — uses fake psyc/psy-cli stubs and a local tarball,
 # no network, no real toolchain required
 bash test/smoke.sh
+# bootstrap at the normal entry point, with local inert release fixtures only
+python3 test/bootstrap-install.py
 ```
 
 ## Out of scope (v0.1)

@@ -609,7 +609,7 @@ for arg in "$@"; do
         exit 99
         ;;
         https://github.com/*/releases/latest)
-        [ "$format" = '%{redirect_url}' ] && [ "$output" = /dev/null ] && [ "$follow" = 0 ] || {
+        [ "$format" = '%{http_code} %{redirect_url}' ] && [ "$output" = /dev/null ] && [ "$follow" = 0 ] || {
             echo 'FAIL: latest resolver must read redirect_url without following it' >&2
             exit 98
         }
@@ -620,7 +620,7 @@ for arg in "$@"; do
             PsyProtocol/psy-compiler) tag=${PSYUP_TEST_COMPILER_TAG:-v0.1.0} ;;
             *) exit 97 ;;
         esac
-        printf 'https://github.com/%s/releases/tag/%s' "$repo" "$tag"
+        printf '302 https://github.com/%s/releases/tag/%s' "$repo" "$tag"
         exit 0
         ;;
     esac
@@ -659,7 +659,7 @@ for arg in "$@"; do
             repo=${arg#https://github.com/}
             repo=${repo%/releases/latest}
             [ "$repo" != "$PSYUP_TEST_FAILED_REPO" ] || exit 22
-            printf 'https://github.com/%s/releases/tag/v0.1.0' "$repo"
+            printf '302 https://github.com/%s/releases/tag/v0.1.0' "$repo"
             exit 0
             ;;
     esac
