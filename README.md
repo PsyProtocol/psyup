@@ -23,15 +23,31 @@ ls -lh target/token_app.json target/token_app.abi.json
 # 4. Deploy.
 export PRIVATE_KEY=<your-hex-key>
 psyup deploy
-# → ✓ contract_uuid: …  ✓ contract_id: 7
-# (written to ./.psy-deploy)
+# A contract_uuid confirms submission, not that the contract ID is ready.
+# The receipt is saved to contract/.psy-deploy (relative to the project root).
 
-# 5. Launch the dApp frontend.
-cd ../                                  # back to token-app/
-pnpm install                            # or npm install
-echo "VITE_PSY_CONTRACT_ID=$(jq -r .contract_id contract/.psy-deploy)" > .env.local
-pnpm dev                                # http://localhost:5173
+# 5. Launch only when the receipt contains a numeric contract ID.
+cd ..                                   # back to token-app/
+if contract_id=$(python3 -c '
+import json, sys
+r = json.load(sys.stdin)
+n = r["contract_id"]
+if type(n) is not int or not 0 <= n < 2**64:
+    sys.exit("No numeric contract ID yet. Check the existing submission: "
+             + str(r.get("lookup_url") or r["contract_uuid"]))
+print(n)
+' < contract/.psy-deploy); then
+  pnpm install && VITE_PSY_CONTRACT_ID="$contract_id" pnpm dev
+fi
 ```
+
+If the ID is pending, **do not run `psyup deploy` again**. Check the saved
+lookup URL, or look up the contract UUID on the same network. Once the
+transaction is `included`, use its numeric `result.contract_id` (including
+`0`) to launch from `token-app/`: for example, if the ID is `7`, run
+`pnpm install && VITE_PSY_CONTRACT_ID=7 pnpm dev`. This leaves any existing
+`.env.local` untouched. A contract selected earlier in the browser takes
+priority over this value; use a fresh browser profile or select the new ID.
 
 Open the page, [psy-wallet](https://app-stg.psy-protocol.xyz/wallet) (browser extension),
 connect, then mint / transfer / claim. No manual cloning, no source builds,
