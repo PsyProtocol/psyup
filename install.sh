@@ -158,7 +158,10 @@ if [ "$SHELL_BIN" = "fish" ]; then
         say "added psyup to fish config: $FISH_CONFIG"
     fi
 elif [ "$SHELL_BIN" = "zsh" ]; then
-    ZSH_ENV="$HOME/.zshenv"
+    # zsh's initial startup directory can be selected by its parent process.
+    zsh_config_dir="${ZDOTDIR:-$HOME}"
+    mkdir -p -- "$zsh_config_dir"
+    ZSH_ENV="$zsh_config_dir/.zshenv"
     if ! grep -Fq "$POSIX_ENV_LINE" "$ZSH_ENV" 2>/dev/null; then
         printf '\n# added by psyup installer\n%s\n' "$POSIX_ENV_LINE" >> "$ZSH_ENV"
         say "added psyup to zsh config: $ZSH_ENV"

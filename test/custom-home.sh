@@ -58,4 +58,28 @@ for shell in bash fish; do
         fi
     fi
 done
+# zsh reads startup files from the exported ZDOTDIR, not necessarily HOME.
+if command -v zsh >/dev/null; then
+    for kind in existing new; do
+        home="$tmp/zsh-$kind home"
+        dotdir="$home/shell preferences/zsh"
+        mkdir -p "$home"
+        printf '# inactive profile\n' > "$home/.zshenv"
+        if [ "$kind" = existing ]; then
+            mkdir -p "$dotdir"
+            printf 'export PREVIOUS_PROFILE=preserved\n' > "$dotdir/.zshenv"
+        fi
+        env -i PATH="$tmp/bin:/usr/bin:/bin" HOME="$home" SHELL="$(command -v zsh)" \
+            ZDOTDIR="$dotdir" FIXTURE_REPO="$repo" FIXTURE_RELEASE="$FIXTURE_RELEASE" \
+            bash "$repo/install.sh" > "$tmp/zsh-$kind.log"
+        env -i PATH=/usr/bin:/bin HOME="$home" ZDOTDIR="$dotdir" KIND="$kind" "$(command -v zsh)" -lc '
+            set -eu
+            test "$(command -v psyup)" = "$HOME/.psy/bin/psyup"
+            test -f "$DARGO_STD_PATH"
+            if [ "$KIND" = existing ]; then test "$PREVIOUS_PROFILE" = preserved; fi
+            psyup version
+        '
+        test "$(cat "$home/.zshenv")" = '# inactive profile'
+    done
+fi
 echo 'OK: isolated custom-home bootstrap'
