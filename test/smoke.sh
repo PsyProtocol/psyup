@@ -50,7 +50,10 @@ mkdir -p "$PSY_HOME/toolchains/psy-0.0.0/bin" \
 cat > "$PSY_HOME/toolchains/psy-0.0.0/bin/dargo" <<'EOF'
 #!/usr/bin/env bash
 if [ "$1" = "compile" ]; then
-    mkdir -p build && : > build/main.psyc
+    [ "${PSYUP_TEST_COMPILE_FAIL:-0}" != 1 ] || exit 4
+    mkdir -p build target && : > build/main.psyc
+    package=$(awk -F'"' '/^name[[:space:]]*=/ {print $2; exit}' Dargo.toml)
+    printf '{"fixture":"compiled"}\n' > "target/$package.json"
     echo "dargo: built build/main.psyc DARGO_STD_PATH=${DARGO_STD_PATH:-unset} args=$*"
     exit 0
 fi
@@ -273,9 +276,18 @@ cat > Dargo.toml <<'EOF'
 name = "token"
 type = "bin"
 EOF
+# Auto selection requires a successful build of this exact package/source set.
+"$repo_root/psyup" build >/dev/null
 out=$(PRIVATE_KEY=0xbeef "$repo_root/psyup" deploy 2>&1)
-echo "$out" | grep -q -- "--contract-path target/token.json" \
-    || { echo "FAIL: --contract-path not auto-filled from target/"; echo "$out"; exit 1; }
+echo "$out" | grep -F -q "selection-kind=automatic source=target/token.json" \
+    || { echo "FAIL: automatic selection did not name target/token.json"; echo "$out"; exit 1; }
+selected_digest=$(printf '%s\n' "$out" | sed -n 's/.*selection-kind=automatic source=target\/token.json digest=\([0-9a-f][0-9a-f]*\).*/\1/p' | head -1)
+actual_digest=$(shasum -a 256 target/token.json | awk '{print $1}')
+[ -n "$selected_digest" ] && [ "$selected_digest" = "$actual_digest" ] \
+    || { echo "FAIL: automatic selection digest does not match target/token.json"; echo "$out"; exit 1; }
+cli_path=$(printf '%s\n' "$out" | sed -n 's/.*psy_user_cli invoked:.*--contract-path \([^ ]*\).*/\1/p' | head -1)
+[ -n "$cli_path" ] && [ "$cli_path" != "target/token.json" ] \
+    || { echo "FAIL: automatic deploy passed the live artifact path to the CLI"; echo "$out"; exit 1; }
 if echo "$out" | grep -q -- "--abi-path"; then
     echo "FAIL: deploy must use ABI embedded in target/token.json"; echo "$out"; exit 1
 fi
@@ -285,6 +297,24 @@ if echo "$out" | grep -q -- "--private-key"; then
     echo "FAIL: psyup should leave PRIVATE_KEY env alone, not synthesize --private-key"; exit 1
 fi
 
+# A plain build failure leaves the prior JSON on disk, but does not authorize
+# default selection of it. Explicit selection is unchanged; a fresh successful
+# build restores automatic selection. The fake CLI never sends a transaction.
+if PSYUP_TEST_COMPILE_FAIL=1 "$repo_root/psyup" build >/dev/null 2>&1; then
+    echo "FAIL: compiler error was swallowed"; exit 1
+fi
+[ -f target/token.json ] && [ ! -e .psy-build-manifest ] \
+    || { echo "FAIL: failed build did not revoke the prior certificate"; exit 1; }
+: > "$work/failed-build-cli.log"
+if stale_out=$(PSY_USER_CLI_CALL_LOG="$work/failed-build-cli.log" PRIVATE_KEY=fixture "$repo_root/psyup" deploy 2>&1); then
+    echo "FAIL: automatic selection accepted an earlier build"; exit 1
+fi
+echo "$stale_out" | grep -Fq 'automatic deploy blocked' && [ ! -s "$work/failed-build-cli.log" ] \
+    || { echo "FAIL: stale selection reached the fake deploy CLI"; exit 1; }
+explicit_out=$(PRIVATE_KEY=fixture "$repo_root/psyup" deploy --contract-path=target/token.json 2>&1)
+echo "$explicit_out" | grep -Fq 'selection-kind=explicit source=target/token.json' \
+    || { echo "FAIL: explicit artifact selection changed"; exit 1; }
+"$repo_root/psyup" build >/dev/null
 # 7c. user-supplied --contract-path overrides auto-fill
 out=$(PRIVATE_KEY=0xbeef "$repo_root/psyup" deploy --contract-path other.json 2>&1)
 echo "$out" | grep -q -- "--contract-path other.json" \

@@ -118,6 +118,22 @@ unset KEYSTORE_PATH
 export PRIVATE_KEY=<your-hex-key>
 ```
 
+
+Automatic `psyup deploy` selection requires a fresh `.psy-build-manifest` from a
+successful `psyup build` in the contract directory. Editing, adding, or removing
+package `.psy` sources, changing `Dargo.toml`/`Dargo.lock`, replacing the compiled
+artifact, or attempting a failed build requires another successful build before
+automatic deployment. Build outputs (`target/`, `build/`), `.git/`, and
+`node_modules/` are excluded from the source snapshot.
+
+Run plain `psyup build` for automatic artifact selection. Compiler options
+(including selecting specific methods), unsupported dependencies and source
+symlinks are not certified. A help request prints compiler help only. The
+check includes the package, standard library, and recognized local path
+dependencies; rebuild after changing build inputs.
+Explicit `--contract-path <file>` keeps the existing user-selected artifact
+behavior and bypasses freshness checks.
+
 ## Layout
 
 ```
