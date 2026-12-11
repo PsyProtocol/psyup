@@ -286,6 +286,29 @@ def main():
             assert [url for url in requests if "/download/" in url] == ordered, requests
             print("PASS", "success", shell, "one request per release component asset", flush=True)
 
+        # Same versions do not imply a usable installation: templates also need
+        # the standard library from the active (node-tagged) toolchain directory.
+        result, _, (_, home, _, _, scratch) = run(work, "repair-std")
+        assert result.returncode == 0, (result.stdout, result.stderr)
+        std = home / "toolchains/psy-0.1.2/lib/psy-std/std.psy"
+        original = std.read_bytes()
+        std.unlink()
+        log = home.parent / "repair-requests"
+        env = dict(HOME=str(home.parent), PATH=str(work / "bin") + ":/usr/bin:/bin",
+                   TMPDIR=str(scratch), FIXTURE="pass", SOURCE_FILES=str(ROOT),
+                   RELEASE_FILES=str(work / "dist"), REQUESTS=str(log))
+        for repair in (True, False):
+            log.write_text("")
+            result = subprocess.run([home / "bin/psyup", "update"], cwd=home.parent, env=env,
+                                    capture_output=True, text=True, timeout=20)
+            assert result.returncode == 0, (result.stdout, result.stderr)
+            assert std.is_file() and std.read_bytes() == original, result.stdout
+            downloads = [u for u in log.read_text().splitlines() if "/download/" in u]
+            expected = [N_BASE + "SHA256SUMS", N_BASE + N_ARCHIVE, C_BASE + "SHA256SUMS", C_BASE + C_ARCHIVE]
+            assert downloads == (expected if repair else []), downloads
+            assert ("already up to date" in result.stdout) == (not repair), result.stdout
+        print("PASS update repairs missing bundled std; healthy recheck skips downloads")
+
 
 if __name__ == "__main__":
     main()

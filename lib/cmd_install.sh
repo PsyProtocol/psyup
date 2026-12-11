@@ -417,7 +417,10 @@ cmd_update() {
     [ -n "$current_compiler" ] || current_compiler="$current_node"
     check_update_version node "$current_node" "$NODE_VERSION"
     check_update_version compiler "$current_compiler" "$COMPILER_VERSION"
+    # Checking dargo alone misses a partial install: project builds also need
+    # the bundled standard library. Toolchain directories use the node version.
     if [ "$current_node" = "$NODE_VERSION" ] && [ "$current_compiler" = "$COMPILER_VERSION" ] &&
+        [ -f "$PSY_HOME/toolchains/psy-${current_node}/lib/psy-std/std.psy" ] &&
         compiler_reports_version "$PSY_HOME/bin/dargo" "$COMPILER_VERSION"; then
         say "already up to date (node $current_node, compiler $current_compiler)"
         return 0
