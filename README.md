@@ -56,10 +56,10 @@ no chasing dependencies.
 ### If the installer reports an unavailable release
 
 The bootstrap URL alone is not a complete installation. PsyUp needs a
-publicly reachable node release and compiler release, a platform archive for
-each, and a matching entry in each release's `SHA256SUMS`. The installer prints
+public PsyUp release with node and compiler archives for your platform
+and matching entries in `SHA256SUMS`. The installer prints
 the component, release and platform it could not verify and does not fall
-back to an older or unrelated package. If the official node release or an
+back to an older or unrelated package. If the official PsyUp release or an
 asset returns 404 without authentication, ask the release maintainer to
 restore public access to the intended release, archive and checksum manifest;
 a compiler-only or MCP-only download does not replace it.
@@ -74,7 +74,7 @@ bootstrap download failures as well.
 
 | Command | What it does |
 |---|---|
-| `psyup install [version]` | Download the PSY toolchain release for your platform, verify SHA256, symlink into `~/.psy/bin`. Defaults to `latest`. |
+| `psyup install [version] [--with-services]` | Download the PSY toolchain release for your platform, verify SHA256, symlink into `~/.psy/bin`. Defaults to `latest`. |
 | `psyup update` | Re-resolve `latest` and reinstall if newer. |
 | `psyup uninstall` | Remove `~/.psy` (asks first). |
 | `psyup new <name> [--template <key\|owner/repo\|url>[#subdir]]` | Download a template tarball, rewrite project name in `Dargo.toml` / `package.json`, `git init`. Default template = `dapp`. |
@@ -152,13 +152,17 @@ behavior and bypasses freshness checks.
 
 ### Toolchain releases
 
-The toolchain is assembled from two GitHub release sources, downloaded and
-checksum-verified by `psyup install`:
+`psyup install` downloads and checksum-verifies the node and compiler archives
+from one [PsyUp release](https://github.com/PsyProtocol/psyup/releases).
+Add `--with-services` or set `PSYUP_INSTALL_SERVICES=1` (also supported by
+`install.sh`) to install the services pair. `psyup update` keeps that pair;
+a plain `psyup install` without the opt-in removes its managed links.
 
 | component | repo | contents |
 |---|---|---|
-| node binaries | `PsyProtocol/psy-node` | `psy_user_cli`, `psy_worker_cli`, `psy_node_cli`, `psy_dev_cli`, `psy_relayer_cli`, `psy-mcp-server` |
-| compiler | `PsyProtocol/psy-compiler` | `bin/dargo`, `lib/psy-std/` stdlib |
+| node binaries | `PsyProtocol/psyup` | `psy_user_cli`, `psy_worker_cli`, `psy_node_cli`, `psy_dev_cli`, `psy_relayer_cli`, `psy-mcp-server` |
+| compiler | `PsyProtocol/psyup` | `bin/dargo`, `lib/psy-std/` stdlib |
+| optional services | `PsyProtocol/psyup` | `psy-services`, `psy-indexer` |
 
 For a supported tag `vX.Y.Z`, its publisher must provide the platform
 archive and the matching checksum file:
@@ -166,16 +170,20 @@ archive and the matching checksum file:
 ```
 psy-node-vX.Y.Z-<triple>.tar.gz      # binaries flat at the archive root
 psy-compiler-vX.Y.Z-<triple>.tar.gz  # bin/dargo + lib/psy-std/
+psy-services-vX.Y.Z-<triple>.tar.gz  # optional binaries at the archive root
+release-manifest.json                # tag, network, commits, binaries and asset digests
 SHA256SUMS                           # one line per tarball
 ```
 
 where `<triple>` is one of `aarch64-apple-darwin`, `x86_64-apple-darwin`,
 `aarch64-unknown-linux-gnu`, `x86_64-unknown-linux-gnu`.
 
-Override the source repos with `PSY_NODE_REPO` / `PSY_COMPILER_REPO` if you
-need to point at forks.
+Set `PSYUP_RELEASE_REPO=owner/repo` for a fork, or override individual sources
+with `PSY_NODE_REPO`, `PSY_COMPILER_REPO`, or `PSY_SERVICES_REPO`. For local
+archives set `PSYUP_RELEASE_URL_NODE`, `PSYUP_RELEASE_URL_COMPILER`, and optionally
+`PSYUP_RELEASE_URL_SERVICES` to the directory URL and specify a version.
 
-The two tarballs are merged into one toolchain dir:
+The selected archives are merged into one toolchain dir:
 
 ```
 ~/.psy/toolchains/psy-<node-ver>/
@@ -184,10 +192,16 @@ The two tarballs are merged into one toolchain dir:
     └── psy-std/          # bundled stdlib (std.psy, prelude.psy, ...)
 ```
 
-`psyup install` symlinks every file in `bin/` into `~/.psy/bin/`, so all
+`psyup install` symlinks executables in `bin/` into `~/.psy/bin/`, so all
 binaries are on PATH after install. A single version argument
-(`psyup install 0.1.1`) pins both components to that version; `latest`
-resolves each repo's latest release independently.
+(`psyup install 0.1.1`) pins all selected components. `latest` resolves once
+unless the compiler uses a different repository. Services follow the node tag.
+
+Maintainers can run the release workflow manually to test source refs and a
+build network without publishing. Use a tag matching `dargo --version`.
+Publishing requires an existing PsyUp tag and a manual workflow run with an
+explicit network and `publish: true`. A tag push does not build or publish.
+Published releases cannot be overwritten.
 
 After `psyup install`, `~/.psy/env` is rewritten to export
 `DARGO_STD_PATH=<toolchain-root>/lib/psy-std/std.psy` so the compiler can find

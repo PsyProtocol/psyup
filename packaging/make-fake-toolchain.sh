@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
-# Build a fake two-repo PSY toolchain release for smoke tests.
+# Build a fake unified PSY toolchain release for smoke tests.
 #
 # Mirrors the release layout psyup install consumes:
 #   psy-node-v<version>-<triple>.tar.gz      binaries flat at archive root
 #   psy-compiler-v<version>-<triple>.tar.gz  bin/dargo + lib/psy-std/
-#   SHA256SUMS                               both tarballs
+#   psy-services-v<version>-<triple>.tar.gz  if PSYUP_INSTALL_SERVICES=1
+#   SHA256SUMS                               all tarballs
 #
 # Usage:
 #     packaging/make-fake-toolchain.sh <version>
@@ -18,7 +19,6 @@
 
 set -euo pipefail
 
-repo_root=$(cd "$(dirname "$0")/.." && pwd)
 version_input=${1:-0.1.0}
 version_no_v=${version_input#v}
 version="v${version_no_v}"
@@ -70,7 +70,8 @@ done
 node_tarball="psy-node-${version}-${triple}.tar.gz"
 rm -f "$release_dir/$node_tarball"
 # Real psy-node tarballs ship binaries flat at the archive root.
-( cd "$node_stage" && COPYFILE_DISABLE=1 tar -czf "$release_dir/$node_tarball" . )
+touch "$node_stage/LICENSE"
+( cd "$node_stage" && COPYFILE_DISABLE=1 tar -czf "$release_dir/$node_tarball" * )
 
 # --- psy-compiler: bin/dargo + lib/psy-std/ ---
 compiler_stage="$release_dir/psy-compiler-${version}-${triple}"
@@ -90,25 +91,32 @@ cat > "$compiler_stage/lib/psy-std/prelude.psy" <<'EOF'
 // fake psy prelude
 EOF
 
+touch "$compiler_stage/lib/psy-std/ops.psy" "$compiler_stage/lib/psy-std/Dargo.toml"
 compiler_tarball="psy-compiler-${version}-${triple}.tar.gz"
 rm -f "$release_dir/$compiler_tarball"
 # Real psy-compiler tarballs ship bin/ and lib/ at the archive root.
 ( cd "$compiler_stage" && COPYFILE_DISABLE=1 tar -czf "$release_dir/$compiler_tarball" bin lib )
 
-# --- checksums for both ---
 : > "$release_dir/SHA256SUMS"
 write_checksum "$release_dir" "$node_tarball"
 write_checksum "$release_dir" "$compiler_tarball"
 
-# --- config.json stand-in for the psy-genesis raw file ---
-if [ -f "$repo_root/config.json" ]; then
-    cp "$repo_root/config.json" "$release_dir/config.json"
-else
-    cat > "$release_dir/config.json" <<'EOF'
+if [ "${PSYUP_INSTALL_SERVICES:-0}" = 1 ]; then
+    services="psy-services-${version}-${triple}"
+    mkdir -p "$release_dir/$services"
+    for bin in psy-services psy-indexer; do
+        printf '#!/bin/sh\necho "%s %s"\n' "$bin" "$version_no_v" > "$release_dir/$services/$bin"
+        chmod +x "$release_dir/$services/$bin"
+    done
+    COPYFILE_DISABLE=1 tar -czf "$release_dir/$services.tar.gz" -C "$release_dir/$services" psy-services psy-indexer
+    write_checksum "$release_dir" "$services.tar.gz"
+fi
+
+cat > "$release_dir/config.json" <<'EOF'
 {
-  "defaultNetwork": "localhost"
+  "defaultNetwork": "localhost",
+  "networks": {"localhost": {}, "testnet": {}, "mainnet": {}}
 }
 EOF
-fi
 
 printf '%s\n' "$release_dir"

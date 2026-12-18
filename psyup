@@ -35,8 +35,8 @@ USAGE:
     psyup <command> [args...]
 
 COMMANDS:
-    install [version]    Install the PSY toolchain. Defaults to latest
-                         (psy-node + psy-compiler releases).
+    install [version] [--with-services]
+                         Install node and compiler (default: latest), optionally services.
     update               Update the toolchain to the latest released version.
     uninstall            Remove ~/.psy entirely.
     new <name>           Scaffold a new contract project from the boilerplate.
@@ -55,8 +55,9 @@ COMMANDS:
 
 ENVIRONMENT:
     PSY_HOME             Install root (default: ~/.psy)
-    PSY_NODE_REPO        Node binaries release repo (default: PsyProtocol/psy-node)
-    PSY_COMPILER_REPO    dargo + psy-std release repo (default: PsyProtocol/psy-compiler)
+    PSYUP_RELEASE_REPO   Release repo (default: PsyProtocol/psyup)
+    PSYUP_INSTALL_SERVICES Set to 1 to include psy-services and psy-indexer
+    PSY_NODE_REPO, PSY_COMPILER_REPO, PSY_SERVICES_REPO override individual sources
     PSY_GENESIS_REPO     config.json source repo (default: PsyProtocol/psy-genesis)
     PSY_GENESIS_BRANCH   config.json source branch (default: mainnet-beta)
 EOF

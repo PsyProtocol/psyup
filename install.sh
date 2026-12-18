@@ -8,6 +8,7 @@
 set -eu
 
 PSYUP_REPO="${PSYUP_REPO:-PsyProtocol/psyup}"
+PSYUP_RELEASE_REPO="${PSYUP_RELEASE_REPO:-PsyProtocol/psyup}"
 PSYUP_BRANCH="${PSYUP_BRANCH:-mainnet-beta}"
 PSY_HOME="${PSY_HOME:-$HOME/.psy}"
 PSYUP_DEFAULT_NETWORK="${PSYUP_DEFAULT_NETWORK:-localhost}"

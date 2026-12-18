@@ -1,8 +1,7 @@
 # psyup install / update / uninstall
 #
 # Toolchain sources (all GitHub):
-#   node      PsyProtocol/psy-node     psy_*_cli binaries + psy-mcp-server
-#   compiler  PsyProtocol/psy-compiler dargo + lib/psy-std
+#   releases  PSYUP_RELEASE_REPO       node, compiler and optional services
 #   config    PsyProtocol/psy-genesis  config.json (raw, branch mainnet-beta)
 
 resolve_latest_version() {
@@ -133,10 +132,24 @@ stage_toolchain() {
     # tarball ships bin/ and lib/ at the archive root.
     tar -xzf "$node_tarball" -C "$staged/bin" \
         || die "failed to extract $(basename "$node_tarball")"
-    for b in psy_user_cli psy_node_cli psy_worker_cli; do
+    for b in psy_user_cli psy_node_cli psy_worker_cli psy_dev_cli psy_relayer_cli psy-mcp-server; do
         [ -f "$staged/bin/$b" ] && [ -x "$staged/bin/$b" ] \
             || die "$b missing from node tarball or not executable"
     done
+    if [ "${PSYUP_INSTALL_SERVICES:-0}" = 1 ]; then
+        local base=${PSYUP_RELEASE_URL_SERVICES:-https://github.com/$PSY_SERVICES_REPO/releases/download/v$node_version}
+        local archive
+        archive=$(fetch_component "$base" psy-services "$node_version" "$triple" "$tmp/services") || return 1
+        mkdir "$tmp/services/files" || return 1
+        tar -xzf "$archive" -C "$tmp/services/files" || die "failed to extract services"
+        for b in psy-services psy-indexer; do
+            [ -f "$tmp/services/files/$b" ] && [ -x "$tmp/services/files/$b" ] || die "$b missing or not executable"
+            mv "$tmp/services/files/$b" "$staged/bin/" || return 1
+        done
+        if [ -f "$tmp/services/files/LICENSE" ]; then
+            mv "$tmp/services/files/LICENSE" "$staged/LICENSE.services" || return 1
+        fi
+    fi
     tar -xzf "$compiler_tarball" -C "$staged" \
         || die "failed to extract $(basename "$compiler_tarball")"
 
@@ -175,6 +188,13 @@ activate_toolchain() (
     # Symlink executables into ~/.psy/bin (skip stray files like LICENSE)
     mkdir -p "$PSY_HOME/bin"
     local b
+    for b in psy-services psy-indexer; do
+        if [ ! -e "$dest/bin/$b" ] && [ -L "$PSY_HOME/bin/$b" ]; then
+            case $(readlink "$PSY_HOME/bin/$b") in
+                "$PSY_HOME"/toolchains/psy-*/bin/"$b") rm "$PSY_HOME/bin/$b" ;;
+            esac
+        fi
+    done
     for b in "$dest"/bin/*; do
         [ -f "$b" ] && [ -x "$b" ] || continue
         ln -sf "$b" "$PSY_HOME/bin/$(basename "$b")"
@@ -362,17 +382,26 @@ set_config_default_network() {
 }
 
 resolve_versions() {
-    # Resolve each component independently. A lookup failure is not evidence
-    # that an old release or the other component's version is compatible.
     NODE_VERSION=$(resolve_latest_version "$PSY_NODE_REPO") ||
         die "failed to resolve latest $PSY_NODE_REPO release; no toolchain was installed or replaced. Use psyup install <version> only if both official component archives and their checksums exist for that version and platform"
+    if [ "$PSY_COMPILER_REPO" = "$PSY_NODE_REPO" ]; then
+        COMPILER_VERSION=$NODE_VERSION
+        return
+    fi
     COMPILER_VERSION=$(resolve_latest_version "$PSY_COMPILER_REPO") ||
         die "failed to resolve latest $PSY_COMPILER_REPO release; no toolchain was installed or replaced. Use psyup install <version> only if both official component archives and their checksums exist for that version and platform"
 }
 
 cmd_install() {
     lock_toolchain_home
-    local version=${1:-}
+    local version='' arg
+    for arg in "$@"; do
+        case "$arg" in
+            --with-services) PSYUP_INSTALL_SERVICES=1 ;;
+            -*) die "unknown install option: $arg" ;;
+            *) [ -z "$version" ] || die 'expected one version'; version=${arg#v} ;;
+        esac
+    done
     if [ -z "$version" ] || [ "$version" = "latest" ]; then
         resolve_versions
     else
@@ -417,9 +446,13 @@ cmd_update() {
     [ -n "$current_compiler" ] || current_compiler="$current_node"
     check_update_version node "$current_node" "$NODE_VERSION"
     check_update_version compiler "$current_compiler" "$COMPILER_VERSION"
+    if [ -L "$PSY_HOME/bin/psy-services" ]; then
+        PSYUP_INSTALL_SERVICES=1
+    fi
     # Checking dargo alone misses a partial install: project builds also need
     # the bundled standard library. Toolchain directories use the node version.
     if [ "$current_node" = "$NODE_VERSION" ] && [ "$current_compiler" = "$COMPILER_VERSION" ] &&
+        { [ "${PSYUP_INSTALL_SERVICES:-0}" != 1 ] || { [ -x "$PSY_HOME/bin/psy-services" ] && [ -x "$PSY_HOME/bin/psy-indexer" ]; }; } &&
         [ -f "$PSY_HOME/toolchains/psy-${current_node}/lib/psy-std/std.psy" ] &&
         compiler_reports_version "$PSY_HOME/bin/dargo" "$COMPILER_VERSION"; then
         say "already up to date (node $current_node, compiler $current_compiler)"

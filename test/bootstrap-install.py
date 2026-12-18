@@ -11,9 +11,9 @@ import tarfile
 from tempfile import TemporaryDirectory
 
 ROOT = Path(__file__).resolve().parent.parent
-NODE = "https://github.com/PsyProtocol/psy-node/releases"
-COMPILER = "https://github.com/PsyProtocol/psy-compiler/releases"
-NAMES = ("psy_user_cli", "psy_node_cli", "psy_worker_cli")
+NODE = "https://github.com/PsyProtocol/psyup/releases"
+COMPILER = "https://github.com/fixture/compiler/releases"
+NAMES = ("psy_user_cli", "psy_node_cli", "psy_worker_cli", "psy_dev_cli", "psy_relayer_cli", "psy-mcp-server")
 TRIPLE = "aarch64-apple-darwin"
 N_ARCHIVE = f"psy-node-v0.1.2-{TRIPLE}.tar.gz"
 C_ARCHIVE = f"psy-compiler-v0.1.4-{TRIPLE}.tar.gz"
@@ -33,8 +33,8 @@ with open(os.environ["REQUESTS"], "a") as log:
     print(url, file=log)
 
 case = os.environ["FIXTURE"]
-node = "https://github.com/PsyProtocol/psy-node/releases"
-compiler = "https://github.com/PsyProtocol/psy-compiler/releases"
+node = "https://github.com/PsyProtocol/psyup/releases"
+compiler = "https://github.com/fixture/compiler/releases"
 raw = "https://raw.githubusercontent.com/PsyProtocol/psyup/mainnet-beta/"
 config = "https://raw.githubusercontent.com/PsyProtocol/psy-genesis/mainnet-beta/config.json"
 fixture = Path(os.environ["RELEASE_FILES"])
@@ -151,6 +151,7 @@ def run(work, case, shell="bash", existing=False, command=None, lock=False):
     env = {"HOME": str(home), "TMPDIR": str(scratch), "SHELL": shell,
            "PATH": str(work / "bin") + ":/usr/bin:/bin",
            "PSYUP_DEFAULT_NETWORK": "testnet", "FIXTURE": case,
+           "PSY_COMPILER_REPO": "fixture/compiler",
            "SOURCE_FILES": str(ROOT), "RELEASE_FILES": str(work / "dist"),
            "REQUESTS": str(location / "requested")}
     lock_fd = os.open(psy_home, os.O_RDONLY) if lock else None
@@ -296,6 +297,7 @@ def main():
         log = home.parent / "repair-requests"
         env = dict(HOME=str(home.parent), PATH=str(work / "bin") + ":/usr/bin:/bin",
                    TMPDIR=str(scratch), FIXTURE="pass", SOURCE_FILES=str(ROOT),
+                   PSY_COMPILER_REPO="fixture/compiler",
                    RELEASE_FILES=str(work / "dist"), REQUESTS=str(log))
         for repair in (True, False):
             log.write_text("")

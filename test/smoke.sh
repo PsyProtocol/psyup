@@ -3,6 +3,7 @@
 # stubs and a local boilerplate tarball — no network, no real toolchain.
 set -eu
 
+export SHELL=/bin/bash
 original_path=$PATH
 repo_root=$(cd "$(dirname "$0")/.." && pwd)
 work=$(mktemp -d)
@@ -471,7 +472,7 @@ fi
 # 9. Full `psyup install` flow against fake release tarballs in tmp.
 echo "--- section 9: install via dist/ tarballs ---"
 fake_release="$work/fake-release"
-PSYUP_FAKE_TOOLCHAIN_DIR="$fake_release" bash "$repo_root/packaging/make-fake-toolchain.sh" 0.9.9 >/dev/null
+PSYUP_INSTALL_SERVICES=1 PSYUP_FAKE_TOOLCHAIN_DIR="$fake_release" bash "$repo_root/packaging/make-fake-toolchain.sh" 0.9.9 >/dev/null
 [ -f "$fake_release/SHA256SUMS" ] || { echo "FAIL: make-fake-toolchain.sh did not produce SHA256SUMS"; exit 1; }
 
 # Use a fresh PSY_HOME so we exercise install from a clean slate.
@@ -493,7 +494,7 @@ EOF
 # legacy single-`active` setting: install must migrate it to active_node/compiler
 
 PSY_HOME="$install_home" \
-PSYUP_DEFAULT_NETWORK="sepolia" \
+PSYUP_DEFAULT_NETWORK="testnet" \
 PSYUP_RELEASE_URL_NODE="file://$fake_release" \
 PSYUP_RELEASE_URL_COMPILER="file://$fake_release" \
 PSYUP_RELEASE_URL_CONFIG="file://$fake_release/config.json" \
@@ -521,12 +522,12 @@ grep -q 'active_node = "0.9.9"' "$install_home/settings.toml" \
     || { echo "FAIL: settings.toml active_node not updated"; cat "$install_home/settings.toml"; exit 1; }
 grep -q 'active_compiler = "0.9.9"' "$install_home/settings.toml" \
     || { echo "FAIL: settings.toml active_compiler not updated"; cat "$install_home/settings.toml"; exit 1; }
-grep -q 'default_network = "sepolia"' "$install_home/settings.toml" \
+grep -q 'default_network = "testnet"' "$install_home/settings.toml" \
     || { echo "FAIL: settings.toml default_network not updated"; cat "$install_home/settings.toml"; exit 1; }
 if grep -q 'rpc_config' "$install_home/settings.toml"; then
     echo "FAIL: settings.toml should not contain rpc_config"; cat "$install_home/settings.toml"; exit 1
 fi
-grep -q '"defaultNetwork": "sepolia"' "$install_home/config.json" \
+grep -q '"defaultNetwork": "testnet"' "$install_home/config.json" \
     || { echo "FAIL: config.json defaultNetwork not updated"; cat "$install_home/config.json"; exit 1; }
 
 # env file should have DARGO_STD_PATH pointing at the installed std
@@ -538,6 +539,19 @@ grep -q "DARGO_STD_PATH \"$install_home/toolchains/psy-0.9.9/lib/psy-std/std.psy
     || { echo "FAIL: ~/.psy/env.fish DARGO_STD_PATH not rewritten"; cat "$install_home/env.fish"; exit 1; }
 grep -q "PSY_CONFIG_PATH \"$install_home/config.json\"" "$install_home/env.fish" \
     || { echo "FAIL: ~/.psy/env.fish PSY_CONFIG_PATH not rewritten"; cat "$install_home/env.fish"; exit 1; }
+
+(
+    export PSY_HOME="$install_home" PSYUP_RELEASE_URL_NODE="file://$fake_release"
+    export PSYUP_RELEASE_URL_COMPILER="file://$fake_release" PSYUP_RELEASE_URL_SERVICES="file://$fake_release"
+    test -x "$PSY_HOME/bin/psy-mcp-server"
+    test ! -e "$PSY_HOME/bin/psy-services"
+    "$repo_root/psyup" install --with-services 0.9.9 >/dev/null
+    test -x "$PSY_HOME/bin/psy-services"
+    test -x "$PSY_HOME/bin/psy-indexer"
+    "$repo_root/psyup" install 0.9.9 >/dev/null
+    test ! -L "$PSY_HOME/bin/psy-services"
+    test ! -L "$PSY_HOME/bin/psy-indexer"
+)
 
 # A checksum-valid, incomplete release must not replace the active version.
 triple=$(uname -m | sed 's/^arm64$/aarch64/')
@@ -611,6 +625,7 @@ grep -Fq 'another PsyUp toolchain operation' "$work/overlap.log"
 "$install_home/bin/dargo" --version | grep -q '0.9.9'
 
 # 9b. Latest resolution follows the public GitHub redirect and does not touch the rate-limited API.
+export PSY_COMPILER_REPO=fixture/compiler
 PSYUP_FAKE_TOOLCHAIN_DIR="$fake_release" bash "$repo_root/packaging/make-fake-toolchain.sh" 0.1.0 >/dev/null
 fallback_home="$work/.psy-fallback"
 fake_path="$work/fake-path"
@@ -646,8 +661,8 @@ for arg in "$@"; do
         repo=${arg#https://github.com/}
         repo=${repo%/releases/latest}
         case "$repo" in
-            PsyProtocol/psy-node) tag=${PSYUP_TEST_NODE_TAG:-v0.1.0} ;;
-            PsyProtocol/psy-compiler) tag=${PSYUP_TEST_COMPILER_TAG:-v0.1.0} ;;
+            PsyProtocol/psyup) tag=${PSYUP_TEST_NODE_TAG:-v0.1.0} ;;
+            fixture/compiler) tag=${PSYUP_TEST_COMPILER_TAG:-v0.1.0} ;;
             *) exit 97 ;;
         esac
         printf '302 https://github.com/%s/releases/tag/%s' "$repo" "$tag"
@@ -698,7 +713,7 @@ printf 'unexpected download\n' >> "$PSYUP_TEST_DOWNLOAD_LOG"
 exit 99
 EOF
 chmod +x "$fake_failed_path/curl"
-for failed_repo in PsyProtocol/psy-node PsyProtocol/psy-compiler; do
+for failed_repo in PsyProtocol/psyup fixture/compiler; do
     for command in install update; do
         if latest_failed_out=$(
             PATH="$fake_failed_path:/usr/bin:/bin" \
@@ -884,7 +899,7 @@ for selection in 'localhost local-devnet' 'mainnet psy-mainnet'; do
     worker_out=$(run_worker_with_rpc_config 2>&1)
     echo "$worker_out" | grep -q -- "--network $worker_network"
 done
-for incompatible_config in '{"defaultNetwork":"sepolia","networks":{"sepolia":{}}}' '{"defaultNetwork":"testnet","networks":{}}'; do
+for incompatible_config in '{"defaultNetwork":"unsupported","networks":{"unsupported":{}}}' '{"defaultNetwork":"testnet","networks":{}}'; do
     printf '%s\n' "$incompatible_config" > "$work/worker-rpc-config.json"
     if worker_out=$(run_worker_with_rpc_config 2>&1); then
         echo "FAIL: worker started despite an unsupported defaultNetwork"
@@ -897,7 +912,7 @@ for incompatible_config in '{"defaultNetwork":"sepolia","networks":{"sepolia":{}
         exit 1
     fi
 done
-printf '{"defaultNetwork":"sepolia","networks":{"sepolia":{}}}\n' > "$work/worker-rpc-config.json"
+printf '{"defaultNetwork":"unsupported","networks":{"unsupported":{}}}\n' > "$work/worker-rpc-config.json"
 for explicit in '--network psy-public-testnet' '--network=psy-public-testnet'; do
     read -ra worker_network_args <<< "$explicit"
     worker_out=$(run_worker_with_rpc_config "${worker_network_args[@]}" 2>&1)

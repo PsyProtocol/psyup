@@ -1,0 +1,211 @@
+name: Release
+on:
+  workflow_dispatch:
+    inputs:
+      tag: {type: string, required: true}
+      network:
+        type: choice
+        options: [testnet, mainnet, localhost]
+        required: true
+      publish: {type: boolean, default: false}
+      node_ref: {type: string, default: mainnet-beta}
+      compiler_ref: {type: string, default: mainnet-beta}
+      services_ref: {type: string, default: mainnet-beta}
+
+permissions:
+  contents: read
+concurrency: psyup-release-${{ inputs.tag || github.ref_name }}
+env:
+  RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+  PSY_NETWORK: ${{ inputs.network }}
+  CARGO_NET_GIT_FETCH_WITH_CLI: 'true'
+  COPYFILE_DISABLE: '1'
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {runner: ubuntu-24.04, triple: x86_64-unknown-linux-gnu}
+          - {runner: ubuntu-24.04-arm, triple: aarch64-unknown-linux-gnu}
+          - {runner: macos-15-intel, triple: x86_64-apple-darwin}
+          - {runner: macos-15, triple: aarch64-apple-darwin}
+    runs-on: ${{ matrix.runner }}
+    defaults:
+      run:
+        shell: bash
+    env:
+      TRIPLE: ${{ matrix.triple }}
+    steps:
+      - run: |
+          [[ $GITHUB_EVENT_NAME == workflow_dispatch ]]
+          [[ $RELEASE_TAG =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          [[ $PSY_NETWORK =~ ^(testnet|mainnet|localhost)$ ]]
+      - uses: actions/checkout@v4
+        with:
+          repository: PsyProtocol/psy-node
+          ref: ${{ inputs.node_ref || 'mainnet-beta' }}
+          token: ${{ secrets.PSY_RELEASE_REPOSITORY_TOKEN }}
+          persist-credentials: false
+          path: psy-node
+      - uses: actions/checkout@v4
+        with:
+          repository: PsyProtocol/psy-compiler
+          ref: ${{ inputs.compiler_ref || 'mainnet-beta' }}
+          token: ${{ secrets.PSY_RELEASE_REPOSITORY_TOKEN }}
+          persist-credentials: false
+          path: psy-compiler
+      - uses: actions/checkout@v4
+        with:
+          repository: PsyProtocol/psy-services
+          ref: ${{ inputs.services_ref || 'mainnet-beta' }}
+          token: ${{ secrets.PSY_RELEASE_REPOSITORY_TOKEN }}
+          persist-credentials: false
+          path: psy-services
+      - uses: actions/setup-go@v5
+        with:
+          go-version: 1.24.x
+          cache: false
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y pkg-config libssl-dev
+      - if: runner.os == 'macOS'
+        run: |
+          brew install openssl@3 pkg-config
+          prefix=$(brew --prefix openssl@3)
+          echo "OPENSSL_DIR=$prefix" >> "$GITHUB_ENV"
+          echo "PKG_CONFIG_PATH=$prefix/lib/pkgconfig:${PKG_CONFIG_PATH:-}" >> "$GITHUB_ENV"
+      - name: Configure private dependencies
+        env:
+          TOKEN: ${{ secrets.PSY_RELEASE_REPOSITORY_TOKEN }}
+        run: |
+          auth=$(printf 'x-access-token:%s' "$TOKEN" | base64 | tr -d '\n')
+          echo "::add-mask::$auth"
+          git config --global http.https://github.com/.extraheader "AUTHORIZATION: basic $auth"
+          for url in git@github.com: ssh://git@github.com/ https://www.github.com/; do
+            git config --global --add url.https://github.com/.insteadOf "$url"
+          done
+          git -C psy-node submodule update --init psy-genesis
+          mkdir dist
+          for repo in psy-node psy-compiler psy-services; do
+            git -C "$repo" rev-parse HEAD >> "dist/$TRIPLE.commits"
+            (cd "$repo" && rustup component add rust-src && rustc -vV | grep -Fx "host: $TRIPLE")
+          done
+      - name: Build node
+        working-directory: psy-node
+        run: |
+          cargo build --release --locked --target "$TRIPLE" --bin psy_user_cli --bin psy_dev_cli \
+            --bin psy_node_cli --bin psy_worker_cli --bin psy_relayer_cli --bin psy-mcp-server
+          cp LICENSE "target/$TRIPLE/release/"
+          tar -czf "../dist/psy-node-$RELEASE_TAG-$TRIPLE.tar.gz" -C "target/$TRIPLE/release" \
+            psy_user_cli psy_dev_cli psy_node_cli psy_worker_cli psy_relayer_cli psy-mcp-server LICENSE
+      - name: Build compiler
+        working-directory: psy-compiler
+        run: |
+          cargo build --release --locked --bin dargo
+          mkdir -p package/bin package/lib
+          cp target/release/dargo package/bin/
+          cp -R psy-std package/lib/
+          tar -czf "../dist/psy-compiler-$RELEASE_TAG-$TRIPLE.tar.gz" -C package bin lib
+      - name: Build services
+        working-directory: psy-services
+        run: |
+          cargo build --release --locked --target "$TRIPLE" --bin psy-services --bin psy-indexer
+          mkdir package
+          cp "target/$TRIPLE/release/"{psy-services,psy-indexer} package/
+          if [[ -f LICENSE ]]; then cp LICENSE package/; fi
+          (cd package && tar -czf "../../dist/psy-services-$RELEASE_TAG-$TRIPLE.tar.gz" *)
+      - name: Smoke test extracted archives
+        run: |
+          for component in node compiler services; do
+            mkdir "$component"
+            tar -xzf "dist/psy-$component-$RELEASE_TAG-$TRIPLE.tar.gz" -C "$component"
+          done
+          for bin in node/{psy_user_cli,psy_dev_cli,psy_node_cli,psy_worker_cli,psy_relayer_cli,psy-mcp-server} services/{psy-services,psy-indexer}; do
+            "$bin" --help >/dev/null
+          done
+          diff -r psy-compiler/psy-std compiler/lib/psy-std
+          for file in Dargo.toml std.psy ops.psy; do test -f "compiler/lib/psy-std/$file"; done
+          test "$(compiler/bin/dargo --version)" = "dargo ${RELEASE_TAG#v}"
+          (cd dist && shasum -a 256 *.tar.gz > "$TRIPLE.sums")
+      - uses: actions/upload-artifact@v4
+        with:
+          name: native-${{ matrix.triple }}
+          path: dist/
+          compression-level: 0
+
+  checksums:
+    needs: build
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: native-*
+          merge-multiple: true
+          path: dist
+      - name: Verify archives and assemble manifest
+        working-directory: dist
+        run: |
+          python3 - <<'PY'
+          import hashlib, json, os, tarfile
+          from pathlib import Path
+
+          binaries = {
+              'psy-node': 'psy_user_cli psy_dev_cli psy_node_cli psy_worker_cli psy_relayer_cli psy-mcp-server'.split(),
+              'psy-compiler': ['bin/dargo'],
+              'psy-services': ['psy-services', 'psy-indexer'],
+          }
+          tag = os.environ['RELEASE_TAG']
+          targets, sums, commits = {}, {}, {}
+          for arch in ['x86_64', 'aarch64']:
+              for system in ['unknown-linux-gnu', 'apple-darwin']:
+                  triple = f'{arch}-{system}'
+                  refs = Path(triple + '.commits').read_text().splitlines()
+                  current = dict(zip(binaries, refs, strict=True))
+                  if commits and current != commits:
+                      raise SystemExit('Component commits differ across runners')
+                  commits = current
+                  assets = targets[triple] = {}
+                  for component, bins in binaries.items():
+                      name = f'{component}-{tag}-{triple}.tar.gz'
+                      with tarfile.open(name) as archive:
+                          for binary in bins:
+                              entry = archive.getmember(binary)
+                              if not entry.isfile() or not entry.mode & 0o111:
+                                  raise SystemExit(f'Invalid {binary} in {name}')
+                      with open(name, 'rb') as stream:
+                          sums[name] = hashlib.file_digest(stream, 'sha256').hexdigest()
+                      assets[component] = dict(asset=name, sha256=sums[name], binaries=bins)
+          if set(sums) != {p.name for p in Path().glob('*.tar.gz')}:
+              raise SystemExit('Unexpected release archive inventory')
+          Path('SHA256SUMS').write_text(''.join(f'{sums[n]}  {n}\n' for n in sorted(sums)))
+          manifest = dict(tag=tag, network=os.environ['PSY_NETWORK'], components=commits, targets=targets)
+          Path('release-manifest.json').write_text(json.dumps(manifest, indent=2) + '\n')
+          PY
+          LC_ALL=C sort -k2 *.sums | diff -u SHA256SUMS -
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release
+          compression-level: 0
+          path: |
+            dist/*.tar.gz
+            dist/SHA256SUMS
+            dist/release-manifest.json
+
+  publish:
+    needs: checksums
+    if: github.repository == 'PsyProtocol/psyup' && inputs.publish
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: release
+          path: dist
+      - run: bash .github/scripts/publish-release.sh
+        env:
+          GH_TOKEN: ${{ github.token }}

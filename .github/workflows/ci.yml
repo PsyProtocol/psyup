@@ -1,0 +1,16 @@
+name: CI
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  installer:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update && sudo apt-get install -y fish zsh
+      - run: |
+          bash -n psyup
+          find . -name '*.sh' -print0 | xargs -0 -n1 bash -n
+      - run: bash test/smoke.sh
+      - run: bash test/custom-home.sh
+      - run: python3 test/bootstrap-install.py
