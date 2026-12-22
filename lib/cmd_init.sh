@@ -49,7 +49,7 @@ _wait_for_user_id() {
     local rpc_config=$1 public_key_hash=$2 attempts=${3:-30}
     local i line rc status user_id
 
-    say "waiting for user_id to become visible on $(get_current_network)..."
+    say "waiting for user_id to become visible on $(get_current_network)..." >&2
     for i in $(seq 1 "$attempts"); do
         line=$(query_user_id "$rpc_config" "$public_key_hash") || rc=$?
         rc=${rc:-0}
