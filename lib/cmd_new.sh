@@ -72,7 +72,7 @@ cmd_new() (
         || die "failed to download template"
 
     mkdir -p "$tmp/extract"
-    tar -xzf "$tmp/template.tar.gz" -C "$tmp/extract" \
+    tar --no-same-owner -xzf "$tmp/template.tar.gz" -C "$tmp/extract" \
         || die "failed to extract template"
 
     # GitHub tarballs always have exactly one top-level dir.
