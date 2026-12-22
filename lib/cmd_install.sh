@@ -130,7 +130,7 @@ stage_toolchain() {
     mkdir -p "$staged/bin" "$staged/lib" || return 1
     # Node tarball ships binaries flat at the archive root; the compiler
     # tarball ships bin/ and lib/ at the archive root.
-    tar -xzf "$node_tarball" -C "$staged/bin" \
+    tar --no-same-owner -xzf "$node_tarball" -C "$staged/bin" \
         || die "failed to extract $(basename "$node_tarball")"
     for b in psy_user_cli psy_node_cli psy_worker_cli psy_dev_cli psy_relayer_cli psy-mcp-server; do
         [ -f "$staged/bin/$b" ] && [ -x "$staged/bin/$b" ] \
@@ -141,7 +141,7 @@ stage_toolchain() {
         local archive
         archive=$(fetch_component "$base" psy-services "$node_version" "$triple" "$tmp/services") || return 1
         mkdir "$tmp/services/files" || return 1
-        tar -xzf "$archive" -C "$tmp/services/files" || die "failed to extract services"
+        tar --no-same-owner -xzf "$archive" -C "$tmp/services/files" || die "failed to extract services"
         for b in psy-services psy-indexer; do
             [ -f "$tmp/services/files/$b" ] && [ -x "$tmp/services/files/$b" ] || die "$b missing or not executable"
             mv "$tmp/services/files/$b" "$staged/bin/" || return 1
@@ -150,7 +150,7 @@ stage_toolchain() {
             mv "$tmp/services/files/LICENSE" "$staged/LICENSE.services" || return 1
         fi
     fi
-    tar -xzf "$compiler_tarball" -C "$staged" \
+    tar --no-same-owner -xzf "$compiler_tarball" -C "$staged" \
         || die "failed to extract $(basename "$compiler_tarball")"
 
     [ -f "$staged/bin/dargo" ] && [ -x "$staged/bin/dargo" ] \
